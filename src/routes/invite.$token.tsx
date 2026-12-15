@@ -73,7 +73,7 @@ function InvitePage() {
 
   return (
     <div className="min-h-screen bg-background">
-      <PublicHeader compact>
+      <PublicHeader compact path="public">
         {isPending ? (
           <div className="h-8 w-8 animate-pulse rounded-full bg-muted" />
         ) : user ? (
