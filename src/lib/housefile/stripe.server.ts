@@ -26,10 +26,29 @@ export {
   readPaidShopSession,
 } from "@/lib/housefile/stripe-shop.server";
 
-/** Live catalog. Used only with sk_live. Test mode must set STRIPE_PRICE_* env. */
+/**
+ * Retired Homeowner Standard prices ($7.99/month, $79.99/year). Never used for new checkouts.
+ * Subscribers who bought on these keep them until Stripe says otherwise. Plan detection is by
+ * checkout metadata.kind (standard_monthly / standard_annual), not by price id, so they stay valid.
+ */
+export const LEGACY_HOMEOWNER_STANDARD_PRICE_IDS: readonly string[] = [
+  "price_1U84eaA3tQnfBXBTvY1wUgHn",
+  "price_1U84fYA3tQnfBXBTe0TgpXgd",
+];
+
+export function isLegacyHomeownerStandardPriceId(id: string | null | undefined) {
+  return !!id && LEGACY_HOMEOWNER_STANDARD_PRICE_IDS.includes(id);
+}
+
+/**
+ * Live catalog. Used only with sk_live. Test mode must set STRIPE_PRICE_* env.
+ * Homeowner Standard ($2.99/month, $25/year) has no built-in id on purpose: the retired
+ * $7.99/$79.99 ids above must never be charged by mistake, so checkout fails loudly until
+ * STRIPE_PRICE_HOMEOWNER_MONTHLY_299 / STRIPE_PRICE_HOMEOWNER_ANNUAL_25 are set in Netlify.
+ */
 const LIVE_PRICES: Record<CheckoutKind, string> = {
-  standard_monthly: "price_1U84eaA3tQnfBXBTvY1wUgHn",
-  standard_annual: "price_1U84fYA3tQnfBXBTe0TgpXgd",
+  standard_monthly: "",
+  standard_annual: "",
   pro_monthly: "price_1U84jMA3tQnfBXBTngBaqlfo",
   pro_annual: "price_1U84k4A3tQnfBXBT8kRJMgGH",
   shop_monthly: "price_1U84ntA3tQnfBXBTLOOhheMh",
@@ -45,8 +64,8 @@ const LIVE_PRICES: Record<CheckoutKind, string> = {
 };
 
 const PRICE_ENV: Record<CheckoutKind, string> = {
-  standard_monthly: "STRIPE_PRICE_STANDARD_MONTHLY",
-  standard_annual: "STRIPE_PRICE_STANDARD_ANNUAL",
+  standard_monthly: "STRIPE_PRICE_HOMEOWNER_MONTHLY_299",
+  standard_annual: "STRIPE_PRICE_HOMEOWNER_ANNUAL_25",
   pro_monthly: "STRIPE_PRICE_PRO_MONTHLY",
   pro_annual: "STRIPE_PRICE_PRO_ANNUAL",
   shop_monthly: "STRIPE_PRICE_SHOP_MONTHLY",

@@ -35,7 +35,7 @@ export const Route = createFileRoute("/homeowner")({
     pageHead({
       title: "For homeowners",
       description:
-        "Start a Property Record at your address. Keep photos, jobs, warranties, and the shops who already worked the house. From $7.99 a month.",
+        "Start a Property Record at your address. Keep photos, jobs, warranties, and the shops who already worked the house. From $2.99 a month or $25 a year.",
       path: "/homeowner",
     }),
   component: StartHouseRecord,

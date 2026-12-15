@@ -22,7 +22,7 @@ function HomeDashboard() {
       return `Free through ${house.plan.complimentary_until}`;
     }
     if (house.plan.status === "complimentary") return "Free while we estimate";
-    if (house.plan.status === "lapsed") return "Free period ended · $7.99/mo to keep the file";
+    if (house.plan.status === "lapsed") return "Free period ended · $2.99/mo or $25/yr to keep the file";
     const tier = house.plan.tier === "pro" ? "Pro" : "Standard";
     const cadence = house.plan.cadence === "annual" ? "yearly" : "monthly";
     return `${tier} plan · billed ${cadence}`;

@@ -9,9 +9,12 @@ export function shopCategoryTotal(count: number, cadence: "monthly" | "annual" =
   return cadence === "annual" ? n * SHOP_ANNUAL : n * SHOP_MONTHLY;
 }
 
-/** Homeowner PlanitService — billed per property. */
-export const PROPERTY_MONTHLY = 7.99;
-export const PROPERTY_ANNUAL = 79.99;
+/**
+ * Homeowner PlanitService — billed per property. Standard is $2.99/month or $25/year.
+ * Pro is unchanged ($9.99/month, $99/year); the upgrade delta is derived from the two.
+ */
+export const PROPERTY_MONTHLY = 2.99;
+export const PROPERTY_ANNUAL = 25;
 export const PRO_MONTHLY = 9.99;
 export const PRO_ANNUAL = 99;
 /** Extra charged to move a Standard property to Pro (same cadence). */

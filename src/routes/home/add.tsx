@@ -54,6 +54,10 @@ function AddProperty() {
         ? PROPERTY_ANNUAL
         : PROPERTY_MONTHLY;
 
+  const monthlyPrice = tier === "pro" ? PRO_MONTHLY : PROPERTY_MONTHLY;
+  const annualPrice = tier === "pro" ? PRO_ANNUAL : PROPERTY_ANNUAL;
+  const savePct = Math.round((1 - annualPrice / (monthlyPrice * 12)) * 100);
+
   const save = useMutation({
     mutationFn: async () => {
       const created = await createHomeProperty({
@@ -183,7 +187,7 @@ function AddProperty() {
             <Choice
               on={cadence === "annual"}
               title={`$${dollars(tier === "pro" ? PRO_ANNUAL : PROPERTY_ANNUAL)} / year`}
-              body="Two months free"
+              body={`Save about ${savePct}%`}
               onClick={() => setCadence("annual")}
             />
           </div>
