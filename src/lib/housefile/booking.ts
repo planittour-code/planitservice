@@ -1,6 +1,7 @@
 import { dbSource, getSql, type Sql } from "@/lib/db";
 import {
   sendBookingConfirmationEmail,
+  sendEstimateRequestTeamEmail,
   sendProjectOpenedEmail,
   sendTransferToOwnerEmail,
 } from "@/lib/auth/mail.server";
@@ -33,6 +34,7 @@ import {
   type HouseholdFile,
 } from "@/lib/housefile/address-claim";
 import { slugToken } from "@/lib/housefile/format";
+import { resolveTeamRecipients, sendToTeam } from "@/lib/housefile/team-notify";
 import {
   factsFromTakeoff,
   sanitizeLeadTakeoff,
@@ -418,6 +420,53 @@ async function seedFile(sql: Sql, propertyId: string) {
   }
 }
 
+/** Emails every shop team member (owner + seats), one message each. Never throws. */
+async function notifyShopTeam(
+  sql: Sql,
+  shop: ShopDesk,
+  request: {
+    work: string;
+    name: string;
+    email: string;
+    phone?: string;
+    address: string;
+    answers: string;
+    path: string;
+  },
+) {
+  try {
+    const members = await sql<{ email: string | null; role: string | null }>`
+      select email, role from company_members where company_id = ${shop.id}
+    `;
+    const owner = await sql<{ email: string | null }>`
+      select u.email from companies c join "user" u on u.id = c.user_id where c.id = ${shop.id}
+    `;
+    const recipients = resolveTeamRecipients({
+      companyEmail: shop.email,
+      ownerUserEmail: owner[0]?.email,
+      members,
+    });
+    const requestUrl = `${publicOrigin()}${request.path}`;
+    await sendToTeam(recipients, (to) =>
+      sendEstimateRequestTeamEmail({
+        to,
+        shopName: shop.name,
+        work: request.work,
+        homeownerName: request.name,
+        homeownerEmail: request.email,
+        homeownerPhone: request.phone,
+        address: request.address,
+        answers: request.answers,
+        requestUrl,
+        from: shop.from,
+        replyTo: request.email,
+      }),
+    );
+  } catch (err) {
+    console.error("[mail] estimate request team notice failed", err);
+  }
+}
+
 export async function openProjectLead(input: {
   name: string;
   email: string;
@@ -514,6 +563,15 @@ export async function openProjectLead(input: {
       set notes = trim(both from coalesce(notes, '') || ${"\n\n" + leadNote})
       where id = ${propertyId}
     `;
+    await notifyShopTeam(sql, shop, {
+      work: work.label,
+      name,
+      email,
+      phone: input.phone?.trim(),
+      address,
+      answers,
+      path: `/app/properties/${propertyId}`,
+    });
     return {
       ok: true as const,
       inviteUrl: null,
@@ -597,6 +655,15 @@ export async function openProjectLead(input: {
   } catch (err) {
     console.error("[mail] project opened email failed", err);
   }
+  await notifyShopTeam(sql, shop, {
+    work: work.label,
+    name,
+    email,
+    phone: input.phone?.trim(),
+    address,
+    answers,
+    path: `/app/new?invite=${share}`,
+  });
   // The invite link opens the whole record. Only hand it back when the record is unclaimed or the
   // signed-in user owns it. Everyone else gets the email and a sign-in prompt.
   const needsSignIn = Boolean(attached && !verifiedOwner);

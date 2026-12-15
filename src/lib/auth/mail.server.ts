@@ -698,6 +698,46 @@ export async function sendProjectOpenedEmail(data: {
   });
 }
 
+export async function sendEstimateRequestTeamEmail(data: {
+  to: string;
+  shopName: string;
+  work: string;
+  homeownerName: string;
+  homeownerEmail: string;
+  homeownerPhone?: string | null;
+  address: string;
+  answers?: string;
+  requestUrl: string;
+  from: string;
+  /** Replies go to the homeowner so any team member can answer them directly. */
+  replyTo: string;
+}) {
+  const subject = `New estimate request: ${data.work} at ${data.address}`;
+  const lines = [
+    `${data.homeownerName} asked ${data.shopName} to quote ${data.work}.`,
+    "",
+    `Address: ${data.address}`,
+    `Email: ${data.homeownerEmail}`,
+    `Phone: ${data.homeownerPhone || "not given"}`,
+    ...(data.answers ? ["", data.answers] : []),
+    "",
+    `Open this request: ${data.requestUrl}`,
+  ];
+  const text = lines.join("\n");
+  const html = `<p>${escapeHtml(data.homeownerName)} asked ${escapeHtml(data.shopName)} to quote ${escapeHtml(data.work)}.</p>
+<p>Address: ${escapeHtml(data.address)}<br>Email: ${escapeHtml(data.homeownerEmail)}<br>Phone: ${escapeHtml(data.homeownerPhone || "not given")}</p>
+${data.answers ? `<p>${escapeHtml(data.answers).replace(/\n/g, "<br>")}</p>` : ""}
+<p><a href="${escapeHtml(data.requestUrl)}">Open this request</a></p>`;
+  await sendResendEmail({
+    to: data.to,
+    subject,
+    text,
+    html,
+    from: data.from,
+    replyTo: data.replyTo,
+  });
+}
+
 export async function sendTransferConfirmEmail(data: {
   to: string;
   name: string;
