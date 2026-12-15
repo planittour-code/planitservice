@@ -34,7 +34,7 @@ import {
   type HouseholdFile,
 } from "@/lib/housefile/address-claim";
 import { slugToken } from "@/lib/housefile/format";
-import { defaultWorkId, validateLeadContact } from "@/lib/housefile/estimate-form";
+import { cleanNote, defaultWorkId, validateLeadContact } from "@/lib/housefile/estimate-form";
 import { resolveTeamRecipients, sendToTeam } from "@/lib/housefile/team-notify";
 import {
   factsFromTakeoff,
@@ -480,6 +480,8 @@ export async function openProjectLead(input: {
   /** Optional. Blank means "not sure": the shop's default category. */
   workId?: ProjectServiceId | string;
   takeoff?: Record<string, string>;
+  /** The customer's free-text note. Kept on every path, even when the measurements are skipped. */
+  note?: string;
   source: "web" | "voice";
   slug: string;
   /** Signed-in session, when there is one. Lets a returning owner reach their own record. */
@@ -503,7 +505,9 @@ export async function openProjectLead(input: {
     : offered.find((item) => item.id === defaultWorkId(shop, offered));
   if (!picked) throw new Error("That work is not offered by this shop.");
   const workType = workFromId(picked.id) ?? picked;
-  const takeoff = sanitizeLeadTakeoff(workType, input.takeoff);
+  // The note travels beside the measurements, so skipping or clearing them never drops it.
+  const note = cleanNote(input.note || input.takeoff?.lead_notes);
+  const takeoff = sanitizeLeadTakeoff(workType, { ...input.takeoff, lead_notes: note });
   const answers = takeoffAnswerText(workType, takeoff);
   const work = { id: picked.id, label: picked.name };
   const shopId = shop.id;
@@ -562,23 +566,25 @@ export async function openProjectLead(input: {
     `;
   }
 
+  // Every path leaves the callback, the details and the customer's note on the shop's own row.
+  const leadNote = [
+    `Request from ${name}: ${work.label}.`,
+    `Callback: ${phone || email}`,
+    answers,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  await sql`
+    update properties
+    set notes = trim(both from coalesce(notes, '') || ${"\n\n" + leadNote})
+    where id = ${propertyId}
+  `;
+
   if (plan.kind === "lead-only") {
     // The address belongs to a claimed Property Record that is not this submitter's, or could be
     // more than one house (no ZIP). The shop
     // still gets the request on its own lead. Nothing on the claimed record is read, changed, or
     // duplicated, and the submitter is pointed at sign-in instead.
-    const leadNote = [
-      `Request from ${name}: ${work.label}.`,
-      `Callback: ${phone || email}`,
-      answers,
-    ]
-      .filter(Boolean)
-      .join("\n");
-    await sql`
-      update properties
-      set notes = trim(both from coalesce(notes, '') || ${"\n\n" + leadNote})
-      where id = ${propertyId}
-    `;
     await notifyShopTeam(sql, shop, {
       work: work.label,
       name,
@@ -669,6 +675,7 @@ export async function openProjectLead(input: {
         inviteUrl,
         shopName: shop.name,
         shopPhone: shop.phone,
+        note,
         from: shop.from,
         replyTo: shop.replyTo,
       });

@@ -9,9 +9,10 @@ import { PublicHeader } from "@/components/site-chrome";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { getPublicShop, startPublicProject } from "@/lib/housefile/server";
 import { useAddressClaimed } from "@/lib/housefile/use-address-claim";
-import { defaultWorkId, validateLeadContact } from "@/lib/housefile/estimate-form";
+import { defaultWorkId, MAX_NOTE, validateLeadContact } from "@/lib/housefile/estimate-form";
 import { workFromId, workTypesFor } from "@/lib/housefile/quote";
 import { pageHead } from "@/lib/seo";
 import { cn } from "@/lib/utils";
@@ -40,6 +41,8 @@ function ShopProject() {
   // One tap to change; the shop's own trade is already selected.
   const workId = pickedWorkId || defaultWorkId({ name: shop.data?.name, slug }, offered);
   const [skippedDetails, setSkippedDetails] = useState(false);
+  // Kept apart from the measurements so skipping or changing the work never loses it.
+  const [note, setNote] = useState("");
   const [takeoff, setTakeoff] = useState<Record<string, string>>({});
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -59,7 +62,7 @@ function ShopProject() {
   const save = useMutation({
     mutationFn: () =>
       startPublicProject({
-        data: { slug, name, email, phone, addressLine, city, state, zip, workId, takeoff: skippedDetails ? {} : takeoff },
+        data: { slug, name, email, phone, addressLine, city, state, zip, workId, takeoff: skippedDetails ? {} : takeoff, note },
       }),
     onSuccess: (res) => {
       setOpened({ inviteUrl: res.inviteUrl, needsSignIn: res.needsSignIn, work: res.work });
@@ -183,8 +186,6 @@ function ShopProject() {
                       work={work}
                       inputs={takeoff}
                       onChange={(key, value) => setTakeoff((s) => ({ ...s, [key]: value }))}
-                      notes={takeoff.lead_notes ?? ""}
-                      onNotes={(value) => setTakeoff((s) => ({ ...s, lead_notes: value }))}
                       allowEmpty
                       optional
                     />
@@ -195,6 +196,17 @@ function ShopProject() {
                 )}
               </fieldset>
             ) : null}
+            <div className="space-y-1">
+              <Label htmlFor="lead-note">Anything else for the quote (optional)</Label>
+              <Textarea
+                id="lead-note"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                maxLength={MAX_NOTE}
+                rows={3}
+                placeholder="Access, colors you already bought, rooms to skip, timing"
+              />
+            </div>
             <fieldset className="space-y-3">
               <legend className="text-sm font-medium">3. Who and where (a phone or email, and the street)</legend>
               <div className="grid gap-3 sm:grid-cols-2">
