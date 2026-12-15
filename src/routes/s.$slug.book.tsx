@@ -246,8 +246,8 @@ function ShopOfferPage() {
                     <Input id="zip" value={zip} onChange={(e) => setZip(e.target.value)} />
                   </div>
                 </div>
-                <AddressClaimNote claimed={claimed} />
-                <Button type="submit" disabled={enroll.isPending || claimed}>
+                <AddressClaimNote claimed={claimed} returning />
+                <Button type="submit" disabled={enroll.isPending}>
                   {enroll.isPending ? "Sending…" : "Sign up for the year"}
                 </Button>
               </form>

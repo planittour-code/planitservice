@@ -1520,6 +1520,7 @@ export const bookPublicSlot = createServerFn({ method: "POST" })
   });
 
 export const startPublicProject = createServerFn({ method: "POST" })
+  .middleware([optionalAuthMiddleware])
   .validator(
     (input: {
       slug: string;
@@ -1534,9 +1535,9 @@ export const startPublicProject = createServerFn({ method: "POST" })
       takeoff?: Record<string, string>;
     }) => input,
   )
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
     const { openProjectLead } = await import("./booking");
-    return openProjectLead({ ...data, source: "web" });
+    return openProjectLead({ ...data, source: "web", userId: context.userId });
   });
 
 export const moveShopBooking = createServerFn({ method: "POST" })

@@ -97,6 +97,55 @@ export async function findClaimedByOther(
   return hit ? { id: hit.id } : null;
 }
 
+export type HouseholdFile = {
+  id: string;
+  invite_token: string;
+  address_line: string;
+  zip: string;
+  homeowner_user_id: string | null;
+};
+
+export type ProjectLeadPlan =
+  | {
+      kind: "attach";
+      file: HouseholdFile;
+      /** Hand back the record's private invite link and let the request update its facts. */
+      verifiedOwner: boolean;
+    }
+  | { kind: "new-file" }
+  | { kind: "lead-only" };
+
+/**
+ * Where a public estimate request goes. Never a dead end:
+ * - a Property Record at this address that matches the submitter (email or signed-in account)
+ *   gets the request attached;
+ * - a claimed address with no match still reaches the shop, as a lead only: no second record
+ *   is opened and nothing on the existing record is read or changed;
+ * - otherwise a fresh record is opened, as before.
+ * Private data (the record's invite link, fact overwrites) is only used when the record is
+ * unclaimed or the signed-in user is its owner.
+ */
+export function planProjectLead(input: {
+  files: HouseholdFile[];
+  address: { address_line: string; zip: string };
+  userId?: string | null;
+  claimedByOther: boolean;
+}): ProjectLeadPlan {
+  const file = input.files.find((row) => claimedAddressMatch(row, input.address));
+  if (file) {
+    const verifiedOwner =
+      !file.homeowner_user_id || (Boolean(input.userId) && file.homeowner_user_id === input.userId);
+    return { kind: "attach", file, verifiedOwner };
+  }
+  return input.claimedByOther ? { kind: "lead-only" } : { kind: "new-file" };
+}
+
+/** Public estimate form: the address has a record, but the request still goes through. */
+export const RETURNING_ADDRESS_MESSAGE = "This address already has a Property Record.";
+
+export const RETURNING_ADDRESS_NOTE =
+  "You can still send this request. Sign in afterward to see it in your record.";
+
 export function assertAddressAvailable(hit: { id: string } | null) {
   if (hit) throw new Error(CLAIMED_ADDRESS_MESSAGE);
 }
