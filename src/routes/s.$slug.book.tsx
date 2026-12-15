@@ -3,12 +3,14 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { toast } from "sonner";
 import { AddressClaimNote } from "@/components/address-claim-note";
+import { ShopCallLink } from "@/components/shop-call-link";
 import { PublicHeader } from "@/components/site-chrome";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { bookPublicSlot, getPublicBookingSlots, getPublicShop, startPublicProject } from "@/lib/housefile/server";
 import { useAddressClaimed } from "@/lib/housefile/use-address-claim";
+import { validateLeadContact } from "@/lib/housefile/estimate-form";
 import { workTypesFor } from "@/lib/housefile/quote";
 import { pageHead } from "@/lib/seo";
 import { cn } from "@/lib/utils";
@@ -70,7 +72,7 @@ function ShopOfferPage() {
         data: { slug, name, email, phone, addressLine: address, city, state, zip, workId: "gutters" },
       }),
     onSuccess: () => {
-      setDone(`${shopName} has your repeat-service signup. We'll write you to set the first visit.`);
+      setDone(`${shopName} has your repeat-service signup. We'll reach out to set the first visit.`);
       toast.success("Signed up. The shop has the request.");
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not sign you up."),
@@ -109,6 +111,7 @@ function ShopOfferPage() {
                 ? "Pick an open day for one visit, or sign up for the year. Need a quote for paint, roof, or other work? Request an estimate."
                 : "Pick an open day on the calendar. Need a written quote first? Request an estimate."}
             </p>
+            <ShopCallLink phone={shop.data?.phone} shopName={shop.data ? shopName : undefined} />
           </div>
         </header>
 
@@ -118,6 +121,7 @@ function ShopOfferPage() {
           <section className="space-y-2 rounded-xl bg-card p-5 shadow-[var(--shadow-border)]">
             <h2 className="font-display text-xl font-medium">You're set</h2>
             <p className="text-sm text-muted-foreground">{done}</p>
+            <ShopCallLink phone={shop.data?.phone} shopName={shopName} lead="Need it sooner? Call" />
           </section>
         ) : (
           <>
@@ -214,6 +218,11 @@ function ShopOfferPage() {
                 className="space-y-4 rounded-xl bg-card p-5 shadow-[var(--shadow-border)]"
                 onSubmit={(e) => {
                   e.preventDefault();
+                  const checked = validateLeadContact({ name, email, phone, addressLine: address });
+                  if (!checked.ok) {
+                    toast.error(checked.error);
+                    return;
+                  }
                   enroll.mutate();
                 }}
               >
@@ -231,6 +240,7 @@ function ShopOfferPage() {
                   onEmail={setEmail}
                   onPhone={setPhone}
                   onAddress={setAddress}
+                  phoneOrEmail
                 />
                 <div className="grid gap-3 sm:grid-cols-3">
                   <div className="space-y-1">
@@ -307,6 +317,7 @@ function ContactFields({
   onEmail,
   onPhone,
   onAddress,
+  phoneOrEmail = false,
 }: {
   name: string;
   email: string;
@@ -316,6 +327,8 @@ function ContactFields({
   onEmail: (value: string) => void;
   onPhone: (value: string) => void;
   onAddress: (value: string) => void;
+  /** Sign-up form: a phone or an email is enough, so neither box is required on its own. */
+  phoneOrEmail?: boolean;
 }) {
   return (
     <div className="grid gap-3 sm:grid-cols-2">
@@ -324,12 +337,25 @@ function ContactFields({
         <Input id="name" value={name} onChange={(e) => onName(e.target.value)} required />
       </div>
       <div className="space-y-1">
-        <Label htmlFor="email">Email</Label>
-        <Input id="email" type="email" value={email} onChange={(e) => onEmail(e.target.value)} required />
+        <Label htmlFor="email">{phoneOrEmail ? "Email (optional if you gave a phone)" : "Email"}</Label>
+        <Input
+          id="email"
+          type="email"
+          value={email}
+          onChange={(e) => onEmail(e.target.value)}
+          required={!phoneOrEmail}
+        />
       </div>
       <div className="space-y-1">
-        <Label htmlFor="phone">Phone</Label>
-        <Input id="phone" value={phone} onChange={(e) => onPhone(e.target.value)} required />
+        <Label htmlFor="phone">{phoneOrEmail ? "Phone (best number to call back)" : "Phone"}</Label>
+        <Input
+          id="phone"
+          type="tel"
+          inputMode="tel"
+          value={phone}
+          onChange={(e) => onPhone(e.target.value)}
+          required={!phoneOrEmail}
+        />
       </div>
       <div className="space-y-1">
         <Label htmlFor="address">Street address</Label>

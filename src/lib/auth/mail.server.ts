@@ -670,10 +670,13 @@ export async function sendProjectOpenedEmail(data: {
   work: string;
   inviteUrl: string;
   shopName: string;
+  /** Shown as a call-us line when the shop has a phone. */
+  shopPhone?: string | null;
   from: string;
   replyTo: string;
 }) {
   const first = data.name.trim().split(/\s+/)[0] || "there";
+  const callLine = data.shopPhone?.trim() ? `Want to talk it through? Call ${data.shopName} at ${data.shopPhone.trim()}.` : "";
   const subject = `${data.shopName} has your ${data.work} request`;
   const text = [
     `Hi ${first},`,
@@ -681,12 +684,14 @@ export async function sendProjectOpenedEmail(data: {
     `We sent your ${data.work} request for ${data.address} to ${data.shopName}. They will follow up with an estimate.`,
     "",
     `View this request: ${data.inviteUrl}`,
+    ...(callLine ? ["", callLine] : []),
     "",
     data.shopName,
   ].join("\n");
   const html = `<p>Hi ${escapeHtml(first)},</p>
 <p>We sent your ${escapeHtml(data.work)} request for ${escapeHtml(data.address)} to ${escapeHtml(data.shopName)}. They will follow up with an estimate.</p>
 <p><a href="${escapeHtml(data.inviteUrl)}">View this request</a></p>
+${callLine ? `<p>${escapeHtml(callLine)}</p>` : ""}
 <p>${escapeHtml(data.shopName)}</p>`;
   await sendResendEmail({
     to: data.to,
@@ -703,30 +708,41 @@ export async function sendEstimateRequestTeamEmail(data: {
   shopName: string;
   work: string;
   homeownerName: string;
-  homeownerEmail: string;
+  homeownerEmail?: string | null;
   homeownerPhone?: string | null;
+  shopPhone?: string | null;
   address: string;
   answers?: string;
   requestUrl: string;
   from: string;
-  /** Replies go to the homeowner so any team member can answer them directly. */
+  /** Replies go to the homeowner when we have their email, otherwise to the shop. */
   replyTo: string;
 }) {
+  const callback = data.homeownerPhone?.trim() || "";
+  const email = data.homeownerEmail?.trim() || "";
+  const details = data.answers?.trim() || "Not provided";
   const subject = `New estimate request: ${data.work} at ${data.address}`;
-  const lines = [
+  const lead = callback
+    ? `Call ${data.homeownerName} back: ${callback}`
+    : `Email ${data.homeownerName}: ${email}`;
+  const text = [
+    lead,
+    "",
     `${data.homeownerName} asked ${data.shopName} to quote ${data.work}.`,
     "",
+    `Callback phone: ${callback || "Not provided"}`,
+    `Email: ${email || "Not provided"}`,
     `Address: ${data.address}`,
-    `Email: ${data.homeownerEmail}`,
-    `Phone: ${data.homeownerPhone || "not given"}`,
-    ...(data.answers ? ["", data.answers] : []),
+    "",
+    "Job details:",
+    details,
     "",
     `Open this request: ${data.requestUrl}`,
-  ];
-  const text = lines.join("\n");
-  const html = `<p>${escapeHtml(data.homeownerName)} asked ${escapeHtml(data.shopName)} to quote ${escapeHtml(data.work)}.</p>
-<p>Address: ${escapeHtml(data.address)}<br>Email: ${escapeHtml(data.homeownerEmail)}<br>Phone: ${escapeHtml(data.homeownerPhone || "not given")}</p>
-${data.answers ? `<p>${escapeHtml(data.answers).replace(/\n/g, "<br>")}</p>` : ""}
+  ].join("\n");
+  const html = `<p style="font-size:18px"><strong>${escapeHtml(lead)}</strong></p>
+<p>${escapeHtml(data.homeownerName)} asked ${escapeHtml(data.shopName)} to quote ${escapeHtml(data.work)}.</p>
+<p>Callback phone: ${escapeHtml(callback || "Not provided")}<br>Email: ${escapeHtml(email || "Not provided")}<br>Address: ${escapeHtml(data.address)}</p>
+<p>Job details:<br>${escapeHtml(details).replace(/\n/g, "<br>")}</p>
 <p><a href="${escapeHtml(data.requestUrl)}">Open this request</a></p>`;
   await sendResendEmail({
     to: data.to,

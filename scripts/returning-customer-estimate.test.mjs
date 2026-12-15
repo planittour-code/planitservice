@@ -50,7 +50,7 @@ test("unclaimed record that matches by email keeps the old behavior", () => {
 
 test("claimed address, nothing of the submitter's there: lead only, never an error or a second record", () => {
   const plan = planProjectLead({ files: [], address: addr, userId: "user-9", claimedByOther: true });
-  assert.deepEqual(plan, { kind: "lead-only" });
+  assert.deepEqual(plan, { kind: "lead-only", reason: "claimed" });
 });
 
 test("a record at a different address does not attach", () => {
