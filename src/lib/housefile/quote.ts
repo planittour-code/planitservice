@@ -1723,7 +1723,7 @@ export function sanitizeLeadTakeoff(work: WorkType, raw: Record<string, string> 
     out[field.key] = value;
   }
   const notes = String(source.lead_notes ?? "").trim();
-  if (notes && !isNotSure(notes)) out.lead_notes = notes.slice(0, 800);
+  if (notes && !isNotSure(notes)) out.lead_notes = notes.slice(0, 1000);
   return out;
 }
 

@@ -1535,6 +1535,8 @@ export const startPublicProject = createServerFn({ method: "POST" })
       /** Optional: blank means "not sure" and uses the shop's default category. */
       workId?: string;
       takeoff?: Record<string, string>;
+      /** The customer's free-text note. Always kept, even when the measurements are skipped. */
+      note?: string;
     }) => input,
   )
   .handler(async ({ data, context }) => {

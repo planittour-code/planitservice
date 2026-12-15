@@ -672,10 +672,13 @@ export async function sendProjectOpenedEmail(data: {
   shopName: string;
   /** Shown as a call-us line when the shop has a phone. */
   shopPhone?: string | null;
+  /** What the customer wrote in "Anything else", echoed back as plain text. */
+  note?: string;
   from: string;
   replyTo: string;
 }) {
   const first = data.name.trim().split(/\s+/)[0] || "there";
+  const note = data.note?.trim() ?? "";
   const callLine = data.shopPhone?.trim() ? `Want to talk it through? Call ${data.shopName} at ${data.shopPhone.trim()}.` : "";
   const subject = `${data.shopName} has your ${data.work} request`;
   const text = [
@@ -683,6 +686,7 @@ export async function sendProjectOpenedEmail(data: {
     "",
     `We sent your ${data.work} request for ${data.address} to ${data.shopName}. They will follow up with an estimate.`,
     "",
+    ...(note ? ["Your note to the shop:", note, ""] : []),
     `View this request: ${data.inviteUrl}`,
     ...(callLine ? ["", callLine] : []),
     "",
@@ -690,6 +694,7 @@ export async function sendProjectOpenedEmail(data: {
   ].join("\n");
   const html = `<p>Hi ${escapeHtml(first)},</p>
 <p>We sent your ${escapeHtml(data.work)} request for ${escapeHtml(data.address)} to ${escapeHtml(data.shopName)}. They will follow up with an estimate.</p>
+${note ? `<p>Your note to the shop:<br>${escapeHtml(note).replace(/\n/g, "<br>")}</p>` : ""}
 <p><a href="${escapeHtml(data.inviteUrl)}">View this request</a></p>
 ${callLine ? `<p>${escapeHtml(callLine)}</p>` : ""}
 <p>${escapeHtml(data.shopName)}</p>`;

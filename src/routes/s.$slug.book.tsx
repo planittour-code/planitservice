@@ -8,9 +8,10 @@ import { PublicHeader } from "@/components/site-chrome";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { bookPublicSlot, getPublicBookingSlots, getPublicShop, startPublicProject } from "@/lib/housefile/server";
 import { useAddressClaimed } from "@/lib/housefile/use-address-claim";
-import { validateLeadContact } from "@/lib/housefile/estimate-form";
+import { MAX_NOTE, validateLeadContact } from "@/lib/housefile/estimate-form";
 import { workTypesFor } from "@/lib/housefile/quote";
 import { pageHead } from "@/lib/seo";
 import { cn } from "@/lib/utils";
@@ -52,6 +53,7 @@ function ShopOfferPage() {
   const [state, setState] = useState("GA");
   const [zip, setZip] = useState("");
   const [done, setDone] = useState<string | null>(null);
+  const [note, setNote] = useState("");
   const claimed = useAddressClaimed(address, zip);
 
   const book = useMutation({
@@ -69,7 +71,7 @@ function ShopOfferPage() {
   const enroll = useMutation({
     mutationFn: () =>
       startPublicProject({
-        data: { slug, name, email, phone, addressLine: address, city, state, zip, workId: "gutters" },
+        data: { slug, name, email, phone, addressLine: address, city, state, zip, workId: "gutters", note },
       }),
     onSuccess: () => {
       setDone(`${shopName} has your repeat-service signup. We'll reach out to set the first visit.`);
@@ -255,6 +257,17 @@ function ShopOfferPage() {
                     <Label htmlFor="zip">ZIP</Label>
                     <Input id="zip" value={zip} onChange={(e) => setZip(e.target.value)} />
                   </div>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="lead-note">Anything else for the shop (optional)</Label>
+                  <Textarea
+                    id="lead-note"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    maxLength={MAX_NOTE}
+                    rows={3}
+                    placeholder="Gate codes, pets, best time to call"
+                  />
                 </div>
                 <AddressClaimNote claimed={claimed} returning />
                 <Button type="submit" disabled={enroll.isPending}>

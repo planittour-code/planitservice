@@ -91,3 +91,20 @@ export function defaultWorkId(
   }
   return offered[0].id;
 }
+
+/** Longest free-text note we keep from the public forms. */
+export const MAX_NOTE = 1000;
+
+/**
+ * The customer's own words, as plain text: control characters out, line breaks kept, trimmed and
+ * capped. It is escaped wherever it lands in HTML.
+ */
+export function cleanNote(raw: string | null | undefined) {
+  return (raw ?? "")
+    .replace(/\r\n?/g, "\n")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, MAX_NOTE);
+}
