@@ -32,6 +32,26 @@ export const MANAGE_EXTRA_ANNUAL = 39.99;
 export const MANAGE_SEAT_MONTHLY = 5;
 export const MANAGE_SEAT_ANNUAL = 50;
 
+/**
+ * What a Standard -> Pro upgrade costs on the given billing cadence. Annual shows yearly
+ * figures ($20 extra, $25 -> $45), monthly shows monthly ones ($2.00 extra, $2.99 -> $4.99).
+ */
+export function proUpgradeFee(cadence: "monthly" | "annual") {
+  return cadence === "annual"
+    ? {
+        amount: dollars(PRO_UPGRADE_ANNUAL),
+        period: "year",
+        from: dollars(PROPERTY_ANNUAL),
+        to: dollars(PRO_ANNUAL),
+      }
+    : {
+        amount: dollarsExact(PRO_UPGRADE_MONTHLY),
+        period: "month",
+        from: dollars(PROPERTY_MONTHLY),
+        to: dollars(PRO_MONTHLY),
+      };
+}
+
 /** Always two decimals, for fees such as the Pro upgrade ($2.00). */
 export function dollarsExact(n: number) {
   return n.toFixed(2);

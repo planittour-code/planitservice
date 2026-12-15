@@ -72,3 +72,36 @@ test("retired $7.99 / $79.99 price ids stay recognised; plan detection is by met
   assert.match(webhook, /kind === "standard_monthly" \|\| kind === "standard_annual"/);
   assert.match(webhook, /const cadence = kind\.endsWith\("_annual"\)/);
 });
+
+// pricing.ts is plain constants and small functions, so strip the type annotations and run it.
+function loadPricing() {
+  const js = pricing
+    .replace(/export /g, "")
+    .replace(/cadence: "monthly" \| "annual"( = "monthly")?/g, "cadence")
+    .replace(/\(n: number\)/g, "(n)")
+    .replace(/\(count: number, cadence[^)]*\)/g, "(count, cadence = 'monthly')");
+  return new Function(js + "; return { proUpgradeFee, dollars, dollarsExact };")();
+}
+
+test("Pro upgrade fee follows the billing cadence", () => {
+  const { proUpgradeFee } = loadPricing();
+  assert.deepEqual(proUpgradeFee("monthly"), { amount: "2.00", period: "month", from: "2.99", to: "4.99" });
+  assert.deepEqual(proUpgradeFee("annual"), { amount: "20", period: "year", from: "25", to: "45" });
+});
+
+test("the Pro upsell on /homeowner, the upgrade card and /home/add all switch with the cadence", () => {
+  const homeowner = read("src/routes/homeowner.tsx");
+  const upgrade = read("src/components/upgrade-to-pro.tsx");
+  const add = read("src/routes/home/add.tsx");
+  // /homeowner: upsell reads the selected cadence, never a hardcoded monthly figure
+  assert.match(homeowner, /const upgradeFee = proUpgradeFee\(cadence\);/);
+  assert.match(homeowner, /extra a \{upgradeFee\.period\}/);
+  assert.match(homeowner, /\$\{upgradeFee\.from\} Standard becomes \$\{upgradeFee\.to\} Pro/);
+  assert.match(homeowner, /Accept \+\$\{upgradeFee\.amount\}\/\{upgradeFee\.period\}/);
+  assert.doesNotMatch(homeowner, /PRO_UPGRADE_MONTHLY|extra a month|\/month\s*$/m);
+  // upgrade card for an existing property: cadence comes from the plan
+  assert.match(upgrade, /const fee = proUpgradeFee\(cadence\);/);
+  assert.doesNotMatch(upgrade, /a month|PRO_UPGRADE_MONTHLY|PRO_UPGRADE_ANNUAL/);
+  // add flow: price and labels already follow cadence
+  assert.match(add, /cadence === "annual" \? "this year" : "per month"/);
+});
