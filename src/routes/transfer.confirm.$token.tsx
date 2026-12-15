@@ -53,7 +53,7 @@ function ConfirmTransfer() {
   if (q.error || !q.data) {
     return (
       <div className="min-h-screen bg-background">
-        <PublicHeader compact>
+        <PublicHeader compact path="public">
           <Button asChild variant="ghost" size="sm">
             <Link to="/home">My houses</Link>
           </Button>
@@ -72,7 +72,7 @@ function ConfirmTransfer() {
 
   return (
     <div className="min-h-screen bg-background">
-      <PublicHeader compact>
+      <PublicHeader compact path="public">
         {user ? (
           <UserButton tone="dark" />
         ) : (

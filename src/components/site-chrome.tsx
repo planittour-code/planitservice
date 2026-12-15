@@ -87,7 +87,8 @@ export function PublicHeader({
               <HeaderLink to="/manage" hideOnMobile>
                 Manager
               </HeaderLink>
-              {isPending ? (
+              {/* A page that passes its own account control (children) owns it: one chip, never two. */}
+              {children ? null : isPending ? (
                 <div className="h-11 w-24 animate-pulse rounded-md bg-white/15" />
               ) : user ? (
                 <UserButton tone="dark" />
