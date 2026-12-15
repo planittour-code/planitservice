@@ -46,7 +46,7 @@ Property manager:
 ## Pricing (public)
 
 - Homeowner Standard: $2.99/month per property or $25/year.
-- Homeowner Pro: $9.99/month per property ($99/year).
+- Homeowner Pro: $4.99/month per property or $45/year.
 - Contractor shop: $10/month per work category ($100/year per category). Extra sales seats $5/month.
 - Property manager: $39.99/month for 10 houses ($399/year). Extra houses $3.99/month. Extra office seats $5/month.
 

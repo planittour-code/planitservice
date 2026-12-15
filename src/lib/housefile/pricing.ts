@@ -11,12 +11,12 @@ export function shopCategoryTotal(count: number, cadence: "monthly" | "annual" =
 
 /**
  * Homeowner PlanitService — billed per property. Standard is $2.99/month or $25/year.
- * Pro is unchanged ($9.99/month, $99/year); the upgrade delta is derived from the two.
+ * Pro is $4.99/month or $45/year; the upgrade delta ($2.00/month, $20/year) is derived from the two.
  */
 export const PROPERTY_MONTHLY = 2.99;
 export const PROPERTY_ANNUAL = 25;
-export const PRO_MONTHLY = 9.99;
-export const PRO_ANNUAL = 99;
+export const PRO_MONTHLY = 4.99;
+export const PRO_ANNUAL = 45;
 /** Extra charged to move a Standard property to Pro (same cadence). */
 export const PRO_UPGRADE_MONTHLY = Math.round((PRO_MONTHLY - PROPERTY_MONTHLY) * 100) / 100;
 export const PRO_UPGRADE_ANNUAL = Math.round((PRO_ANNUAL - PROPERTY_ANNUAL) * 100) / 100;
@@ -31,6 +31,11 @@ export const MANAGE_EXTRA_ANNUAL = 39.99;
 /** Owner is one office seat. Extra seats are billed like extra houses. */
 export const MANAGE_SEAT_MONTHLY = 5;
 export const MANAGE_SEAT_ANNUAL = 50;
+
+/** Always two decimals, for fees such as the Pro upgrade ($2.00). */
+export function dollarsExact(n: number) {
+  return n.toFixed(2);
+}
 
 export function dollars(n: number) {
   return Number.isInteger(n) ? String(n) : n.toFixed(2);

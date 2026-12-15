@@ -10,6 +10,7 @@ import {
   PRO_UPGRADE_ANNUAL,
   PRO_UPGRADE_MONTHLY,
   dollars,
+  dollarsExact,
 } from "@/lib/housefile/pricing";
 import { upgradeHomePropertyToPro } from "@/lib/housefile/server";
 import type { PlanCadence } from "@/lib/housefile/types";
@@ -53,11 +54,11 @@ export function UpgradeToPro({
           this address. Photos, jobs, known shops, and maintenance stay on the account.
         </p>
         <p className="text-sm font-medium">
-          Upgrade fee is ${dollars(monthDelta)} extra a month{" "}
+          Upgrade fee is ${dollarsExact(monthDelta)} extra a month{" "}
           <span className="font-normal text-muted-foreground">
             (${dollars(PROPERTY_MONTHLY)} Standard → ${dollars(PRO_MONTHLY)} Pro)
             {annual
-              ? ` · $${dollars(yearDelta)} extra this year ($${dollars(from)} → $${dollars(to)}).`
+              ? ` · $${dollarsExact(yearDelta)} extra this year ($${dollars(from)} → $${dollars(to)}).`
               : "."}
           </span>
         </p>
@@ -76,8 +77,8 @@ export function UpgradeToPro({
     <div className="space-y-3 rounded-lg bg-muted/60 p-3">
       <p className="font-medium">Accept Pro on this Property Record?</p>
       <p className="text-sm text-muted-foreground">
-        You pay ${dollars(monthDelta)} more a month
-        {annual ? ` (${dollars(yearDelta)} more this year)` : ""} — ${dollars(from)} becomes $
+        You pay ${dollarsExact(monthDelta)} more a month
+        {annual ? ` ($${dollarsExact(yearDelta)} more this year)` : ""} — ${dollars(from)} becomes $
         {dollars(to)}. The house file, photos, jobs, and shops on this login stay. Request Estimates
         turns on after you accept.
       </p>
