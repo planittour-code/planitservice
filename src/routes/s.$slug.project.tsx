@@ -43,7 +43,11 @@ function ShopProject() {
   const [city, setCity] = useState("");
   const [state, setState] = useState("GA");
   const [zip, setZip] = useState("");
-  const [opened, setOpened] = useState<{ inviteUrl: string; work: string } | null>(null);
+  const [opened, setOpened] = useState<{
+    inviteUrl: string | null;
+    needsSignIn: boolean;
+    work: string;
+  } | null>(null);
   const claimed = useAddressClaimed(addressLine, zip);
   const work = workFromId(workId);
   const answersReady = work ? takeoffReady(work, takeoff) : false;
@@ -54,7 +58,7 @@ function ShopProject() {
         data: { slug, name, email, phone, addressLine, city, state, zip, workId, takeoff },
       }),
     onSuccess: (res) => {
-      setOpened({ inviteUrl: res.inviteUrl, work: res.work });
+      setOpened({ inviteUrl: res.inviteUrl, needsSignIn: res.needsSignIn, work: res.work });
       toast.success(`${shopName} has your request.`);
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not send the request."),
@@ -99,9 +103,22 @@ function ShopProject() {
             <p className="text-sm text-muted-foreground">
               {shopName} has the measurements and will follow up with an estimate.
             </p>
-            <Button asChild>
-              <a href={opened.inviteUrl}>View this request</a>
-            </Button>
+            {opened.inviteUrl ? (
+              <Button asChild>
+                <a href={opened.inviteUrl}>View this request</a>
+              </Button>
+            ) : (
+              <>
+                <p className="text-sm text-muted-foreground">
+                  This address already has a Property Record. Sign in to see this request in it.
+                </p>
+                <Button asChild>
+                  <Link to="/login" search={{ role: "homeowner", next: "/home" }}>
+                    Sign in to your record
+                  </Link>
+                </Button>
+              </>
+            )}
           </section>
         ) : (
           <form
@@ -187,9 +204,9 @@ function ShopProject() {
                   </div>
                 </div>
               </div>
-              <AddressClaimNote claimed={claimed} />
+              <AddressClaimNote claimed={claimed} returning />
             </fieldset>
-            <Button type="submit" disabled={save.isPending || shop.isLoading || !workId || !answersReady || claimed}>
+            <Button type="submit" disabled={save.isPending || shop.isLoading || !workId || !answersReady}>
               {save.isPending ? "Sending…" : "Send request"}
             </Button>
           </form>

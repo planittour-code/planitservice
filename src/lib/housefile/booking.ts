@@ -27,9 +27,10 @@ import {
   googleMoveEvent,
 } from "@/lib/housefile/google-calendar";
 import {
-  CLAIMED_ADDRESS_MESSAGE,
   claimedAddressMatch,
   findClaimedByOther,
+  planProjectLead,
+  type HouseholdFile,
 } from "@/lib/housefile/address-claim";
 import { slugToken } from "@/lib/housefile/format";
 import {
@@ -429,6 +430,8 @@ export async function openProjectLead(input: {
   takeoff?: Record<string, string>;
   source: "web" | "voice";
   slug: string;
+  /** Signed-in session, when there is one. Lets a returning owner reach their own record. */
+  userId?: string | null;
 }) {
   const name = input.name.trim();
   const email = input.email.trim().toLowerCase();
@@ -452,23 +455,28 @@ export async function openProjectLead(input: {
   const shopName = shop.name;
 
   const zip = input.zip?.trim() || "—";
-  const household = await sql<{
-    id: string;
-    invite_token: string;
-    address_line: string;
-    zip: string;
-  }>`
-    select id, invite_token, address_line, zip from properties
+  const userId = input.userId ?? "";
+  const household = await sql<HouseholdFile>`
+    select id, invite_token, address_line, zip, homeowner_user_id from properties
     where company_id = ${HOUSEHOLD}
-      and lower(homeowner_email) = ${email}
+      and (
+        lower(homeowner_email) = ${email}
+        or (${userId} <> ${""} and homeowner_user_id = ${userId})
+      )
   `;
-  const householdMatch = household.find((row) =>
-    claimedAddressMatch(row, { address_line: address, zip }),
-  );
-  if (!householdMatch) {
-    const claimed = await findClaimedByOther(sql, { addressLine: address, zip });
-    if (claimed) throw new Error(CLAIMED_ADDRESS_MESSAGE);
-  }
+  const wanted = { address_line: address, zip };
+  const claimedByOther = household.some((row) => claimedAddressMatch(row, wanted))
+    ? null
+    : await findClaimedByOther(sql, { addressLine: address, zip, userId });
+  const plan = planProjectLead({
+    files: household,
+    address: wanted,
+    userId,
+    claimedByOther: Boolean(claimedByOther),
+  });
+  const attached = plan.kind === "attach" ? plan : null;
+  // Only the record's owner (or an unclaimed record's email) sees its private link or changes it.
+  const verifiedOwner = attached?.verifiedOwner ?? false;
 
   const shopRows = shopId
     ? await sql<{ id: string; address_line: string; zip: string; invite_token: string }>`
@@ -496,8 +504,27 @@ export async function openProjectLead(input: {
     `;
   }
 
-  let fileId = householdMatch?.id;
-  let fileInvite = householdMatch?.invite_token;
+  if (plan.kind === "lead-only") {
+    // The address already has a claimed Property Record that is not this submitter's. The shop
+    // still gets the request on its own lead. Nothing on the claimed record is read, changed, or
+    // duplicated, and the submitter is pointed at sign-in instead.
+    const leadNote = [`Request from ${name}: ${work.label}.`, answers].filter(Boolean).join("\n");
+    await sql`
+      update properties
+      set notes = trim(both from coalesce(notes, '') || ${"\n\n" + leadNote})
+      where id = ${propertyId}
+    `;
+    return {
+      ok: true as const,
+      inviteUrl: null,
+      needsSignIn: true as const,
+      work: work.label,
+      address,
+    };
+  }
+
+  let fileId = attached?.file.id;
+  let fileInvite = attached?.file.invite_token;
   if (!fileId) {
     fileId = crypto.randomUUID();
     fileInvite = slugToken();
@@ -524,7 +551,8 @@ export async function openProjectLead(input: {
     await seedFile(sql, fileId);
   }
 
-  for (const fact of factsFromTakeoff(workType, takeoff)) {
+  // A record the submitter has not proven they own keeps its facts as they are.
+  for (const fact of verifiedOwner || !attached ? factsFromTakeoff(workType, takeoff) : []) {
     const value = fact.value.trim();
     if (!value) continue;
     await sql`
@@ -569,9 +597,13 @@ export async function openProjectLead(input: {
   } catch (err) {
     console.error("[mail] project opened email failed", err);
   }
+  // The invite link opens the whole record. Only hand it back when the record is unclaimed or the
+  // signed-in user owns it. Everyone else gets the email and a sign-in prompt.
+  const needsSignIn = Boolean(attached && !verifiedOwner);
   return {
     ok: true as const,
-    inviteUrl,
+    inviteUrl: needsSignIn ? null : inviteUrl,
+    needsSignIn,
     work: work.label,
     address,
   };
