@@ -1661,6 +1661,13 @@ function quoteLawn(inputs: Record<string, string>): QuoteLine[] {
   return lines.filter((l) => l.qty > 0);
 }
 
+/** "Not sure" style answers from the low-friction estimate forms. They count as unanswered. */
+export function isNotSure(value: string | null | undefined) {
+  const v = (value ?? "").trim();
+  if (!v) return false;
+  return /^(?:i['’]?m\s+)?(?:not\s+sure|unsure)[.!]?$|^(?:i\s+)?(?:don['’]?t|do\s+not)\s+know[.!]?$|^idk$|^unknown$/i.test(v);
+}
+
 export function factsFromTakeoff(work: WorkType, inputs: Record<string, string>) {
   const facts: { fieldKey: string; value: string }[] = [];
   for (const field of work.fields) {
@@ -1668,7 +1675,7 @@ export function factsFromTakeoff(work: WorkType, inputs: Record<string, string>)
     const key = field.fieldKey;
     if (!key) continue;
     const value = (inputs[field.key] ?? "").trim();
-    if (!value) continue;
+    if (!value || isNotSure(value)) continue;
     if (field.kind === "toggle") continue;
     facts.push({ fieldKey: key, value });
   }
@@ -1711,12 +1718,12 @@ export function sanitizeLeadTakeoff(work: WorkType, raw: Record<string, string> 
   for (const field of work.fields) {
     if (!fieldVisible(field, source)) continue;
     const value = String(source[field.key] ?? "").trim();
-    if (!value) continue;
+    if (!value || isNotSure(value)) continue;
     if (value.length > 400) throw new Error("Keep each answer under 400 characters.");
     out[field.key] = value;
   }
   const notes = String(source.lead_notes ?? "").trim();
-  if (notes) out.lead_notes = notes.slice(0, 800);
+  if (notes && !isNotSure(notes)) out.lead_notes = notes.slice(0, 800);
   return out;
 }
 

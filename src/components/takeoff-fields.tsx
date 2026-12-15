@@ -8,14 +8,18 @@ export function TakeoffInput({
   value,
   onChange,
   allowEmpty = false,
+  optional = false,
   idPrefix = "to",
 }: {
   field: TakeoffField;
   value: string;
   onChange: (v: string) => void;
   allowEmpty?: boolean;
+  /** Public estimate forms: nothing is required, and blank means "I'm not sure". */
+  optional?: boolean;
   idPrefix?: string;
 }) {
+  const mustAnswer = Boolean(field.required) && !optional;
   const id = `${idPrefix}-${field.key}`;
   if (field.kind === "toggle") {
     const on = value === "yes" || value === "true" || value === "1";
@@ -40,17 +44,17 @@ export function TakeoffInput({
       <Label htmlFor={id}>
         {field.label}
         {field.unit ? ` (${field.unit})` : ""}
-        {field.required ? " *" : ""}
+        {mustAnswer ? " *" : ""}
       </Label>
       {field.kind === "select" ? (
         <select
           id={id}
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          required={field.required}
+          required={mustAnswer}
           className="flex h-9 w-full rounded-md bg-background px-2.5 text-sm shadow-[var(--shadow-border)] outline-none"
         >
-          {allowEmpty ? <option value="">Select</option> : null}
+          {allowEmpty ? <option value="">{optional ? "I'm not sure" : "Select"}</option> : null}
           {(field.options ?? []).map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
@@ -64,9 +68,9 @@ export function TakeoffInput({
           inputMode={field.kind === "number" ? "decimal" : "text"}
           step={field.kind === "number" ? "any" : undefined}
           min={field.kind === "number" ? 0 : undefined}
-          placeholder={field.placeholder}
+          placeholder={optional ? (field.placeholder ?? "Not sure? Leave blank") : field.placeholder}
           value={value}
-          required={field.required}
+          required={mustAnswer}
           onChange={(e) => onChange(e.target.value)}
         />
       )}
@@ -82,6 +86,7 @@ export function TakeoffFields({
   notes,
   onNotes,
   allowEmpty = false,
+  optional = false,
   idPrefix = "lead",
 }: {
   work: WorkType;
@@ -90,6 +95,7 @@ export function TakeoffFields({
   notes?: string;
   onNotes?: (value: string) => void;
   allowEmpty?: boolean;
+  optional?: boolean;
   idPrefix?: string;
 }) {
   const fields = work.fields.filter((field) => fieldVisible(field, inputs));
@@ -102,6 +108,7 @@ export function TakeoffFields({
           value={inputs[field.key] ?? ""}
           onChange={(v) => onChange(field.key, v)}
           allowEmpty={allowEmpty}
+          optional={optional}
           idPrefix={idPrefix}
         />
       ))}

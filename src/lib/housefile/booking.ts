@@ -28,18 +28,18 @@ import {
   googleMoveEvent,
 } from "@/lib/housefile/google-calendar";
 import {
-  claimedAddressMatch,
   findClaimedByOther,
   planProjectLead,
+  resolveAddressMatch,
   type HouseholdFile,
 } from "@/lib/housefile/address-claim";
 import { slugToken } from "@/lib/housefile/format";
+import { defaultWorkId, validateLeadContact } from "@/lib/housefile/estimate-form";
 import { resolveTeamRecipients, sendToTeam } from "@/lib/housefile/team-notify";
 import {
   factsFromTakeoff,
   sanitizeLeadTakeoff,
   takeoffAnswerText,
-  takeoffReady,
   workFromId,
   workTypesFor,
 } from "@/lib/housefile/quote";
@@ -455,11 +455,12 @@ async function notifyShopTeam(
         homeownerName: request.name,
         homeownerEmail: request.email,
         homeownerPhone: request.phone,
+        shopPhone: shop.phone,
         address: request.address,
         answers: request.answers,
         requestUrl,
         from: shop.from,
-        replyTo: request.email,
+        replyTo: request.email || shop.replyTo,
       }),
     );
   } catch (err) {
@@ -469,35 +470,40 @@ async function notifyShopTeam(
 
 export async function openProjectLead(input: {
   name: string;
-  email: string;
+  /** Optional when a callback phone is given. */
+  email?: string;
   phone?: string;
   addressLine: string;
   city?: string;
   state?: string;
   zip?: string;
-  workId: ProjectServiceId | string;
+  /** Optional. Blank means "not sure": the shop's default category. */
+  workId?: ProjectServiceId | string;
   takeoff?: Record<string, string>;
   source: "web" | "voice";
   slug: string;
   /** Signed-in session, when there is one. Lets a returning owner reach their own record. */
   userId?: string | null;
 }) {
-  const name = input.name.trim();
-  const email = input.email.trim().toLowerCase();
-  const address = input.addressLine.trim();
-  if (name.length < 2) throw new Error("Need a name.");
-  if (!isMail(email)) throw new Error("Need an email.");
-  if (address.length < 4) throw new Error("Need the street address.");
+  // Required: a name, a callback phone OR email, and the street. Every job detail is optional.
+  const checked = validateLeadContact({
+    name: input.name,
+    email: input.email,
+    phone: input.phone,
+    addressLine: input.addressLine,
+  });
+  if (!checked.ok) throw new Error(checked.error);
+  const { name, email, phone, address } = checked.contact;
   const sql = await getSql();
   const shop = await shopBySlug(sql, input.slug);
   const offered = workTypesFor(shop.trades);
-  const picked = offered.find((item) => item.id === input.workId);
+  const wantedWork = (input.workId ?? "").trim();
+  const picked = wantedWork
+    ? offered.find((item) => item.id === wantedWork)
+    : offered.find((item) => item.id === defaultWorkId(shop, offered));
   if (!picked) throw new Error("That work is not offered by this shop.");
   const workType = workFromId(picked.id) ?? picked;
   const takeoff = sanitizeLeadTakeoff(workType, input.takeoff);
-  if (input.source === "web" && !takeoffReady(workType, takeoff)) {
-    throw new Error("Answer the measurements for this work so we can quote it.");
-  }
   const answers = takeoffAnswerText(workType, takeoff);
   const work = { id: picked.id, label: picked.name };
   const shopId = shop.id;
@@ -506,17 +512,20 @@ export async function openProjectLead(input: {
   const zip = input.zip?.trim() || "—";
   const userId = input.userId ?? "";
   const household = await sql<HouseholdFile>`
-    select id, invite_token, address_line, zip, homeowner_user_id from properties
+    select id, invite_token, address_line, city, zip, homeowner_user_id from properties
     where company_id = ${HOUSEHOLD}
       and (
-        lower(homeowner_email) = ${email}
+        (${email} <> ${""} and lower(homeowner_email) = ${email})
         or (${userId} <> ${""} and homeowner_user_id = ${userId})
       )
   `;
-  const wanted = { address_line: address, zip };
-  const claimedByOther = household.some((row) => claimedAddressMatch(row, wanted))
-    ? null
-    : await findClaimedByOther(sql, { addressLine: address, zip, userId });
+  const wanted = { address_line: address, zip, city: input.city };
+  // A match, or an ambiguous match, settles it. Only when nothing of the submitter's fits do we
+  // check whether the address belongs to someone else's claimed record.
+  const claimedByOther =
+    resolveAddressMatch(household, wanted).kind === "none"
+      ? await findClaimedByOther(sql, { addressLine: address, zip, userId })
+      : null;
   const plan = planProjectLead({
     files: household,
     address: wanted,
@@ -528,13 +537,13 @@ export async function openProjectLead(input: {
   const verifiedOwner = attached?.verifiedOwner ?? false;
 
   const shopRows = shopId
-    ? await sql<{ id: string; address_line: string; zip: string; invite_token: string }>`
-        select id, address_line, zip, invite_token from properties where company_id = ${shopId}
+    ? await sql<{ id: string; address_line: string; city: string; zip: string; invite_token: string }>`
+        select id, address_line, city, zip, invite_token from properties where company_id = ${shopId}
       `
     : [];
-  const match = shopRows.find((row) =>
-    claimedAddressMatch(row, { address_line: address, zip }),
-  );
+  // Reuse the shop's existing row only when it is clearly the same house.
+  const shopMatch = resolveAddressMatch(shopRows, wanted);
+  const match = shopMatch.kind === "match" ? shopMatch.row : undefined;
   let propertyId = match?.id;
   let invite = match?.invite_token;
   if (!propertyId) {
@@ -547,17 +556,24 @@ export async function openProjectLead(input: {
       ) values (
         ${propertyId}, ${shopId ?? HOUSEHOLD}, ${slugToken()}, ${invite}, ${"sent"},
         ${address}, ${input.city?.trim() || "—"}, ${input.state?.trim() || "GA"}, ${zip},
-        ${name}, ${email}, ${input.phone?.trim() || null},
+        ${name}, ${email}, ${phone || null},
         ${`Opened from ${input.source}. Work requested: ${work.label}.`}
       )
     `;
   }
 
   if (plan.kind === "lead-only") {
-    // The address already has a claimed Property Record that is not this submitter's. The shop
+    // The address belongs to a claimed Property Record that is not this submitter's, or could be
+    // more than one house (no ZIP). The shop
     // still gets the request on its own lead. Nothing on the claimed record is read, changed, or
     // duplicated, and the submitter is pointed at sign-in instead.
-    const leadNote = [`Request from ${name}: ${work.label}.`, answers].filter(Boolean).join("\n");
+    const leadNote = [
+      `Request from ${name}: ${work.label}.`,
+      `Callback: ${phone || email}`,
+      answers,
+    ]
+      .filter(Boolean)
+      .join("\n");
     await sql`
       update properties
       set notes = trim(both from coalesce(notes, '') || ${"\n\n" + leadNote})
@@ -567,7 +583,7 @@ export async function openProjectLead(input: {
       work: work.label,
       name,
       email,
-      phone: input.phone?.trim(),
+      phone,
       address,
       answers,
       path: `/app/properties/${propertyId}`,
@@ -593,7 +609,7 @@ export async function openProjectLead(input: {
       ) values (
         ${fileId}, ${HOUSEHOLD}, ${slugToken()}, ${fileInvite}, ${"sent"},
         ${address}, ${input.city?.trim() || "—"}, ${input.state?.trim() || "GA"}, ${zip},
-        ${name}, ${email}, ${input.phone?.trim() || null}
+        ${name}, ${email}, ${phone || null}
       )
     `;
     const freeUntil = new Date();
@@ -625,6 +641,7 @@ export async function openProjectLead(input: {
   const share = slugToken();
   const body = [
     `${name} asked ${shopName} to quote ${work.label} at ${address}.`,
+    `Callback: ${[phone, email].filter(Boolean).join(" · ")}`,
     answers,
   ]
     .filter(Boolean)
@@ -641,25 +658,29 @@ export async function openProjectLead(input: {
   `;
 
   const inviteUrl = `${publicOrigin()}/invite/${fileInvite}`;
-  try {
-    await sendProjectOpenedEmail({
-      to: email,
-      name,
-      address,
-      work: work.label,
-      inviteUrl,
-      shopName: shop.name,
-      from: shop.from,
-      replyTo: shop.replyTo,
-    });
-  } catch (err) {
-    console.error("[mail] project opened email failed", err);
+  // No email on the request means no homeowner email. The shop still gets the callback.
+  if (email) {
+    try {
+      await sendProjectOpenedEmail({
+        to: email,
+        name,
+        address,
+        work: work.label,
+        inviteUrl,
+        shopName: shop.name,
+        shopPhone: shop.phone,
+        from: shop.from,
+        replyTo: shop.replyTo,
+      });
+    } catch (err) {
+      console.error("[mail] project opened email failed", err);
+    }
   }
   await notifyShopTeam(sql, shop, {
     work: work.label,
     name,
     email,
-    phone: input.phone?.trim(),
+    phone,
     address,
     answers,
     path: `/app/new?invite=${share}`,
@@ -685,6 +706,7 @@ export async function stampComplimentaryWindow(sql: Sql, propertyId: string, sta
     select h.id
     from properties shop
     join properties h on h.company_id = ${HOUSEHOLD}
+      and shop.homeowner_email <> ''
       and lower(h.homeowner_email) = lower(shop.homeowner_email)
       and lower(h.address_line) = lower(shop.address_line)
     where shop.id = ${propertyId}

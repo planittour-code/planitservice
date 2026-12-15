@@ -3,6 +3,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { toast } from "sonner";
 import { AddressClaimNote } from "@/components/address-claim-note";
+import { ShopCallLink } from "@/components/shop-call-link";
 import { TakeoffFields } from "@/components/takeoff-fields";
 import { PublicHeader } from "@/components/site-chrome";
 import { Button } from "@/components/ui/button";
@@ -10,7 +11,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { getPublicShop, startPublicProject } from "@/lib/housefile/server";
 import { useAddressClaimed } from "@/lib/housefile/use-address-claim";
-import { takeoffReady, workFromId, workTypesFor } from "@/lib/housefile/quote";
+import { defaultWorkId, validateLeadContact } from "@/lib/housefile/estimate-form";
+import { workFromId, workTypesFor } from "@/lib/housefile/quote";
 import { pageHead } from "@/lib/seo";
 import { cn } from "@/lib/utils";
 
@@ -34,7 +36,10 @@ function ShopProject() {
   });
   const shopName = shop.data?.name ?? "This shop";
   const offered = workTypesFor((shop.data?.trades ?? []).join(","));
-  const [workId, setWorkId] = useState("");
+  const [pickedWorkId, setPickedWorkId] = useState("");
+  // One tap to change; the shop's own trade is already selected.
+  const workId = pickedWorkId || defaultWorkId({ name: shop.data?.name, slug }, offered);
+  const [skippedDetails, setSkippedDetails] = useState(false);
   const [takeoff, setTakeoff] = useState<Record<string, string>>({});
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -50,12 +55,11 @@ function ShopProject() {
   } | null>(null);
   const claimed = useAddressClaimed(addressLine, zip);
   const work = workFromId(workId);
-  const answersReady = work ? takeoffReady(work, takeoff) : false;
 
   const save = useMutation({
     mutationFn: () =>
       startPublicProject({
-        data: { slug, name, email, phone, addressLine, city, state, zip, workId, takeoff },
+        data: { slug, name, email, phone, addressLine, city, state, zip, workId, takeoff: skippedDetails ? {} : takeoff },
       }),
     onSuccess: (res) => {
       setOpened({ inviteUrl: res.inviteUrl, needsSignIn: res.needsSignIn, work: res.work });
@@ -65,11 +69,9 @@ function ShopProject() {
   });
 
   function pickWork(id: string) {
-    setWorkId(id);
-    setTakeoff((cur) => {
-      if (cur.__work === id) return cur;
-      return id === "paint" ? { __work: id, paint_scope: "interior" } : { __work: id };
-    });
+    setPickedWorkId(id);
+    // Nothing is pre-filled: only answers the homeowner gives are sent.
+    setTakeoff((cur) => (cur.__work === id ? cur : { __work: id }));
   }
 
   return (
@@ -92,8 +94,10 @@ function ShopProject() {
           <h1 className="font-display text-3xl font-medium tracking-tight">Request an estimate</h1>
           <p className="text-sm leading-relaxed text-muted-foreground">
             Pick the work, answer the measurements for that job, then give the address. {shopName}{" "}
-            quotes from what you send.
+            quotes from what you send. Everything about the job is optional. If you are not sure,
+            keep going.
           </p>
+          <ShopCallLink phone={shop.data?.phone} shopName={shop.data ? shopName : undefined} />
         </div>
         {shop.error ? (
           <p className="text-sm text-destructive">This shop link is not live yet.</p>
@@ -101,8 +105,9 @@ function ShopProject() {
           <section className="space-y-3 rounded-xl bg-card p-5 shadow-[var(--shadow-border)]">
             <h2 className="font-display text-xl font-medium">{opened.work} request sent</h2>
             <p className="text-sm text-muted-foreground">
-              {shopName} has the measurements and will follow up with an estimate.
+              {shopName} has your request and will call or write back with an estimate.
             </p>
+            <ShopCallLink phone={shop.data?.phone} shopName={shopName} lead="Need it sooner? Call" />
             {opened.inviteUrl ? (
               <Button asChild>
                 <a href={opened.inviteUrl}>View this request</a>
@@ -125,15 +130,16 @@ function ShopProject() {
             className="space-y-5"
             onSubmit={(e) => {
               e.preventDefault();
-              if (!work || !answersReady) {
-                toast.error("Answer the measurements for this work so we can quote it.");
+              const checked = validateLeadContact({ name, email, phone, addressLine });
+              if (!checked.ok) {
+                toast.error(checked.error);
                 return;
               }
               save.mutate();
             }}
           >
             <fieldset className="space-y-2">
-              <legend className="text-sm font-medium">1. Work {shopName} offers</legend>
+              <legend className="text-sm font-medium">1. What do you need? (tap to change)</legend>
               {offered.length === 0 ? (
                 <p className="text-sm text-muted-foreground">This shop has not published categories yet.</p>
               ) : (
@@ -156,34 +162,66 @@ function ShopProject() {
             </fieldset>
             {work ? (
               <fieldset className="space-y-3">
-                <legend className="text-sm font-medium">2. {work.name} for the quote</legend>
-                <p className="text-sm text-muted-foreground">{work.blurb}</p>
-                <TakeoffFields
-                  work={work}
-                  inputs={takeoff}
-                  onChange={(key, value) => setTakeoff((s) => ({ ...s, [key]: value }))}
-                  notes={takeoff.lead_notes ?? ""}
-                  onNotes={(value) => setTakeoff((s) => ({ ...s, lead_notes: value }))}
-                  allowEmpty
-                />
+                <legend className="text-sm font-medium">2. About the job (optional)</legend>
+                {skippedDetails ? (
+                  <p className="text-sm text-muted-foreground">
+                    No problem. {shopName} will go over the details with you.{" "}
+                    <button
+                      type="button"
+                      className="underline underline-offset-4"
+                      onClick={() => setSkippedDetails(false)}
+                    >
+                      Add details
+                    </button>
+                  </p>
+                ) : (
+                  <>
+                    <p className="text-sm text-muted-foreground">
+                      {work.blurb} Answer what you know. Blank is fine.
+                    </p>
+                    <TakeoffFields
+                      work={work}
+                      inputs={takeoff}
+                      onChange={(key, value) => setTakeoff((s) => ({ ...s, [key]: value }))}
+                      notes={takeoff.lead_notes ?? ""}
+                      onNotes={(value) => setTakeoff((s) => ({ ...s, lead_notes: value }))}
+                      allowEmpty
+                      optional
+                    />
+                    <Button type="button" variant="outline" size="sm" onClick={() => setSkippedDetails(true)}>
+                      I'm not sure, continue
+                    </Button>
+                  </>
+                )}
               </fieldset>
-            ) : offered.length > 0 ? (
-              <p className="text-sm text-muted-foreground">Pick a category to see the measurements we need.</p>
             ) : null}
             <fieldset className="space-y-3">
-              <legend className="text-sm font-medium">3. Who and where</legend>
+              <legend className="text-sm font-medium">3. Who and where (a phone or email, and the street)</legend>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <Label htmlFor="name">Name</Label>
                   <Input id="name" value={name} onChange={(e) => setName(e.target.value)} required />
                 </div>
                 <div className="space-y-1">
-                  <Label htmlFor="email">Email</Label>
-                  <Input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+                  <Label htmlFor="phone">Phone (best number to call back)</Label>
+                  <Input
+                    id="phone"
+                    type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                  />
                 </div>
                 <div className="space-y-1">
-                  <Label htmlFor="phone">Phone</Label>
-                  <Input id="phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
+                  <Label htmlFor="email">Email (optional if you gave a phone)</Label>
+                  <Input
+                    id="email"
+                    type="email"
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                  />
                 </div>
                 <div className="space-y-1 sm:col-span-2">
                   <Label htmlFor="address">Street address</Label>
@@ -206,7 +244,7 @@ function ShopProject() {
               </div>
               <AddressClaimNote claimed={claimed} returning />
             </fieldset>
-            <Button type="submit" disabled={save.isPending || shop.isLoading || !workId || !answersReady}>
+            <Button type="submit" disabled={save.isPending || shop.isLoading || !workId}>
               {save.isPending ? "Sending…" : "Send request"}
             </Button>
           </form>

@@ -1525,13 +1525,15 @@ export const startPublicProject = createServerFn({ method: "POST" })
     (input: {
       slug: string;
       name: string;
-      email: string;
+      /** Optional when a callback phone is given. */
+      email?: string;
       phone?: string;
       addressLine: string;
       city?: string;
       state?: string;
       zip?: string;
-      workId: string;
+      /** Optional: blank means "not sure" and uses the shop's default category. */
+      workId?: string;
       takeoff?: Record<string, string>;
     }) => input,
   )
