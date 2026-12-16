@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { AudienceTracks } from "@/components/audience-tracks";
+import { HomepageVideo } from "@/components/homepage-video";
 import { JsonLd } from "@/components/json-ld";
 import { Mark } from "@/components/logo";
 import { PaidLanding } from "@/components/paid-landing";
@@ -47,6 +48,8 @@ function WelcomeSite() {
             </p>
           </div>
         </section>
+
+        <HomepageVideo />
 
         <AudienceTracks />
       </main>
