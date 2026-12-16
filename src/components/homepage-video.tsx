@@ -1,6 +1,8 @@
 /**
  * Homepage "How it works" video, placed directly under the hero.
  * Plays only when the visitor presses play: native controls, no autoplay.
+ * Captions are burned into the video, so the caption track is off by default
+ * (still available from the player menu) to avoid showing them twice.
  */
 export function HomepageVideo() {
   return (
@@ -34,7 +36,6 @@ export function HomepageVideo() {
               src="/videos/how-it-works.vtt"
               srcLang="en"
               label="English"
-              default
             />
             Your browser does not support embedded video.{" "}
             <a href="/videos/how-it-works.mp4">Download the How it works video</a>.
