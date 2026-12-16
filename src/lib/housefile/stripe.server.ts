@@ -26,12 +26,46 @@ export {
   readPaidShopSession,
 } from "@/lib/housefile/stripe-shop.server";
 
-/** Live catalog. Used only with sk_live. Test mode must set STRIPE_PRICE_* env. */
+/**
+ * Retired Homeowner Standard prices ($7.99/month, $79.99/year). Never used for new checkouts.
+ * Subscribers who bought on these keep them until Stripe says otherwise. Plan detection is by
+ * checkout metadata.kind (standard_monthly / standard_annual), not by price id, so they stay valid.
+ */
+export const LEGACY_HOMEOWNER_STANDARD_PRICE_IDS: readonly string[] = [
+  "price_1U84eaA3tQnfBXBTvY1wUgHn",
+  "price_1U84fYA3tQnfBXBTe0TgpXgd",
+];
+
+export function isLegacyHomeownerStandardPriceId(id: string | null | undefined) {
+  return !!id && LEGACY_HOMEOWNER_STANDARD_PRICE_IDS.includes(id);
+}
+
+/**
+ * Retired Homeowner Pro prices ($9.99/month, $99/year). Never used for new checkouts; existing
+ * Pro subscribers keep them. Plan detection is by checkout metadata.kind (pro_monthly /
+ * pro_annual), not by price id, so they stay valid.
+ */
+export const LEGACY_HOMEOWNER_PRO_PRICE_IDS: readonly string[] = [
+  "price_1U84jMA3tQnfBXBTngBaqlfo",
+  "price_1U84k4A3tQnfBXBT8kRJMgGH",
+];
+
+export function isLegacyHomeownerProPriceId(id: string | null | undefined) {
+  return !!id && LEGACY_HOMEOWNER_PRO_PRICE_IDS.includes(id);
+}
+
+/**
+ * Live catalog. Used only with sk_live. Test mode must set STRIPE_PRICE_* env.
+ * Homeowner Standard ($2.99/month, $25/year) and Pro ($4.99/month, $45/year) have no built-in
+ * ids on purpose: the retired ids above must never be charged by mistake, so checkout fails
+ * loudly until STRIPE_PRICE_HOMEOWNER_MONTHLY_299, STRIPE_PRICE_HOMEOWNER_ANNUAL_25,
+ * STRIPE_PRICE_HOMEOWNER_PRO_MONTHLY_499 and STRIPE_PRICE_HOMEOWNER_PRO_ANNUAL_45 are set in Netlify.
+ */
 const LIVE_PRICES: Record<CheckoutKind, string> = {
-  standard_monthly: "price_1U84eaA3tQnfBXBTvY1wUgHn",
-  standard_annual: "price_1U84fYA3tQnfBXBTe0TgpXgd",
-  pro_monthly: "price_1U84jMA3tQnfBXBTngBaqlfo",
-  pro_annual: "price_1U84k4A3tQnfBXBT8kRJMgGH",
+  standard_monthly: "",
+  standard_annual: "",
+  pro_monthly: "",
+  pro_annual: "",
   shop_monthly: "price_1U84ntA3tQnfBXBTLOOhheMh",
   shop_annual: "price_1U84obA3tQnfBXBTHrOLzQ6m",
   // Extra shop seat — STRIPE_PRICE_SEAT_MONTHLY / prod_V95Ugv4ys4ZZBu, $5/month.
@@ -45,10 +79,10 @@ const LIVE_PRICES: Record<CheckoutKind, string> = {
 };
 
 const PRICE_ENV: Record<CheckoutKind, string> = {
-  standard_monthly: "STRIPE_PRICE_STANDARD_MONTHLY",
-  standard_annual: "STRIPE_PRICE_STANDARD_ANNUAL",
-  pro_monthly: "STRIPE_PRICE_PRO_MONTHLY",
-  pro_annual: "STRIPE_PRICE_PRO_ANNUAL",
+  standard_monthly: "STRIPE_PRICE_HOMEOWNER_MONTHLY_299",
+  standard_annual: "STRIPE_PRICE_HOMEOWNER_ANNUAL_25",
+  pro_monthly: "STRIPE_PRICE_HOMEOWNER_PRO_MONTHLY_499",
+  pro_annual: "STRIPE_PRICE_HOMEOWNER_PRO_ANNUAL_45",
   shop_monthly: "STRIPE_PRICE_SHOP_MONTHLY",
   shop_annual: "STRIPE_PRICE_SHOP_ANNUAL",
   seat_monthly: "STRIPE_PRICE_SEAT_MONTHLY",

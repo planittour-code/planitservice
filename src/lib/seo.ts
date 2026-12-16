@@ -51,7 +51,7 @@ export function softwareJsonLd() {
     description: SITE_DESCRIPTION,
     offers: {
       "@type": "Offer",
-      price: "7.99",
+      price: "2.99",
       priceCurrency: "USD",
     },
     provider: organizationJsonLd(),

@@ -21,10 +21,10 @@ if (!key.startsWith("sk_test_")) {
 const stripe = new Stripe(key);
 
 const catalog = [
-  { env: "STRIPE_PRICE_STANDARD_MONTHLY", name: "PlanitService — Homeowner Standard — Monthly (TEST)", cents: 799, interval: "month" },
-  { env: "STRIPE_PRICE_STANDARD_ANNUAL", name: "PlanitService — Homeowner Standard — Annual (TEST)", cents: 7999, interval: "year" },
-  { env: "STRIPE_PRICE_PRO_MONTHLY", name: "PlanitService — Homeowner Pro — Monthly (TEST)", cents: 999, interval: "month" },
-  { env: "STRIPE_PRICE_PRO_ANNUAL", name: "PlanitService — Homeowner Pro — Annual (TEST)", cents: 9900, interval: "year" },
+  { env: "STRIPE_PRICE_HOMEOWNER_MONTHLY_299", name: "PlanitService — Homeowner — Monthly $2.99 (TEST)", cents: 299, interval: "month" },
+  { env: "STRIPE_PRICE_HOMEOWNER_ANNUAL_25", name: "PlanitService — Homeowner — Annual $25 (TEST)", cents: 2500, interval: "year" },
+  { env: "STRIPE_PRICE_HOMEOWNER_PRO_MONTHLY_499", name: "PlanitService — Homeowner Pro — Monthly $4.99 (TEST)", cents: 499, interval: "month" },
+  { env: "STRIPE_PRICE_HOMEOWNER_PRO_ANNUAL_45", name: "PlanitService — Homeowner Pro — Annual $45 (TEST)", cents: 4500, interval: "year" },
   { env: "STRIPE_PRICE_SHOP_MONTHLY", name: "PlanitService — Shop — Monthly (TEST)", cents: 999, interval: "month" },
   { env: "STRIPE_PRICE_SHOP_ANNUAL", name: "PlanitService — Shop — Annual (TEST)", cents: 9900, interval: "year" },
   { env: "STRIPE_PRICE_SEAT_MONTHLY", name: "PlanitService — Extra shop seat — Monthly (TEST)", cents: 500, interval: "month" },
