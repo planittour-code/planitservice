@@ -108,7 +108,7 @@ export function ProposalDoc({
     return (
       <article className="space-y-8">
         {mode === "contractor" ? <SentEstimateCard bundle={bundle} /> : null}
-        {mode === "contractor" && !locked && !proposal.sent_at ? (
+        {mode === "contractor" && !locked ? (
           <ContractorMeta bundle={bundle} onChanged={onChanged} />
         ) : null}
         <InvoiceDoc bundle={bundle} showLinePrices={mode === "contractor"} showPay={mode !== "contractor"} />
@@ -197,10 +197,19 @@ export function ProposalDoc({
           </div>
         </div>
 
-        {mode === "contractor" && proposal.sent_at
-          ? null
-          : proposal.cover_note ? (
-          <p className="max-w-2xl whitespace-pre-wrap text-base leading-relaxed">{proposal.cover_note}</p>
+        {proposal.cover_note ? (
+          <div className="space-y-1">
+            <p className="max-w-2xl whitespace-pre-wrap text-base leading-relaxed">{proposal.cover_note}</p>
+            {mode === "contractor" && proposal.sent_at && !locked ? (
+              <p className="text-xs text-muted-foreground">
+                Already sent. Edits to the title or cover note reach the customer after you click Re-send estimate.
+              </p>
+            ) : null}
+          </div>
+        ) : mode === "contractor" && proposal.sent_at && !locked ? (
+          <p className="text-xs text-muted-foreground">
+            Already sent. Edits to the title or cover note reach the customer after you click Re-send estimate.
+          </p>
         ) : null}
 
         {mode === "contractor" && proposal.sent_at ? null : (salesReps ?? []).length ? (
@@ -251,7 +260,7 @@ export function ProposalDoc({
         ) : null}
       </header>
 
-      {mode === "contractor" && !locked && !proposal.sent_at && (
+      {mode === "contractor" && !locked && (
         <ContractorMeta bundle={bundle} onChanged={onChanged} />
       )}
 
@@ -756,13 +765,13 @@ function SendEstimateBar({
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not send"),
   });
   return (
-    <div className="flex flex-col gap-2 rounded-xl bg-card p-4 shadow-[var(--shadow-border)] sm:flex-row sm:items-center sm:justify-between">
-      <p className="text-sm text-muted-foreground">
+    <div className="flex min-w-0 flex-col gap-3 rounded-xl bg-card p-4 shadow-[var(--shadow-border)]">
+      <p className="min-w-0 break-words text-sm text-muted-foreground">
         Send this estimate to {email || "the homeowner"} and the office on this File.
       </p>
       <Button
         type="button"
-        className="w-full sm:w-auto"
+        className="w-full"
         disabled={send.isPending}
         onClick={() => send.mutate()}
       >
@@ -841,12 +850,62 @@ function DeliveryStep({
   );
 }
 
+/** Plain text of what was sent: the saved email body, else the cover note. */
+function sentEstimateText(bundle: ProposalBundle): string {
+  const send = bundle.delivery?.lastSend;
+  const body = send?.body_text?.trim();
+  if (body) return body;
+  if (send?.html?.trim()) {
+    return send.html
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, "\n")
+      .replace(/<[^>]+>/g, "")
+      .replace(/&nbsp;/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+  }
+  return bundle.proposal.cover_note ?? "";
+}
+
 function SentEstimateCard({ bundle }: { bundle: ProposalBundle }) {
   const delivery = bundle.delivery;
   const send = delivery?.lastSend;
   const sentAt = delivery?.sentAt ?? bundle.proposal.sent_at;
+  const [copied, setCopied] = useState(false);
   if (!sentAt && !send) return null;
   const bounced = Boolean(delivery?.bouncedAt);
+  const copyText = async () => {
+    const text = sentEstimateText(bundle);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      toast.success("Estimate text copied");
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Fallback for browsers without clipboard access.
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(area);
+      if (ok) {
+        setCopied(true);
+        toast.success("Estimate text copied");
+        window.setTimeout(() => setCopied(false), 2000);
+      } else {
+        toast.error("Could not copy. Select the text and copy it manually.");
+      }
+    }
+  };
   return (
     <section className="space-y-4 rounded-xl bg-card p-4 shadow-[var(--shadow-border)] sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -856,7 +915,12 @@ function SentEstimateCard({ bundle }: { bundle: ProposalBundle }) {
             {send ? "This exact version" : "Sent estimate"}
           </h2>
         </div>
-        <StatusBadge status={bundle.proposal.status} />
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={() => void copyText()}>
+            {copied ? "Copied" : "Copy text"}
+          </Button>
+          <StatusBadge status={bundle.proposal.status} />
+        </div>
       </div>
       <ol className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         <DeliveryStep label="Sent" at={sentAt} done={Boolean(sentAt)} />
@@ -882,6 +946,8 @@ function SentEstimateCard({ bundle }: { bundle: ProposalBundle }) {
             dangerouslySetInnerHTML={{ __html: send.html }}
           />
         </>
+      ) : bundle.proposal.cover_note ? (
+        <p className="whitespace-pre-wrap rounded-lg bg-muted/60 p-4 text-sm">{bundle.proposal.cover_note}</p>
       ) : null}
     </section>
   );

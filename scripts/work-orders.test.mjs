@@ -123,13 +123,24 @@ test("4.1 manual create: idempotent, one per proposal, line-item snapshot", asyn
   assert.equal((await ensureWorkOrder(sql, done.proposalId, "test")).workOrder.status, "complete");
 });
 
-test("accept creates no WO (acceptProposalPublic has no work-order code)", async () => {
+test("accept creates the WO (acceptProposalPublic ensures one, without blocking accept)", async () => {
   const src = await readFile(join(root, "src/lib/housefile/server.ts"), "utf8");
   const start = src.indexOf("export const acceptProposalPublic");
   const end = src.indexOf("\nexport const ", start + 10);
   const accept = src.slice(start, end);
   assert.ok(start > 0 && accept.length > 200);
-  assert.doesNotMatch(accept, /ensureWorkOrder|work_orders|WorkOrder|withTransaction/);
+  assert.match(accept, /ensureWorkOrder\(sql, proposal\.id/);
+  // A failure to open the WO must not break the customer's accept.
+  assert.match(accept, /try \{\s*await ensureWorkOrder[\s\S]*?\} catch/);
+  // Running the ensure twice (repeat accept) still leaves exactly one WO.
+  {
+    const { sql } = await freshDb();
+    const shop = await seedShop(sql, "accept");
+    const { proposalId } = await seedSold(sql, shop.id, "9 Accept Ave");
+    assert.equal((await ensureWorkOrder(sql, proposalId, "Accepted by customer")).created, true);
+    assert.equal((await ensureWorkOrder(sql, proposalId, "Accepted by customer")).created, false);
+    assert.equal(await count(sql, "select count(*) c from work_orders", []), 1);
+  }
   // And the legacy complete path no longer creates one either.
   const { sql } = await freshDb();
   const shop = await seedShop(sql, "alpha");

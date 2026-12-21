@@ -15,6 +15,8 @@ import {
   type WorkOrderPatch,
   type WorkOrderPublicStatus as WorkOrderPublicStatusLite,
 } from "./work-orders";
+import { addShopWorker, listShopWorkers, type ShopWorker, type ShopWorkersResult } from "./workers";
+import { acceptProposalVerbalForShop } from "./verbal-accept";
 import {
   addInvoiceNote,
   ensureInvoiceForWorkOrder,
@@ -3349,6 +3351,14 @@ export const acceptProposalPublic = createServerFn({ method: "POST" })
     }
     const proposal = (await sql<Proposal>`select * from proposals where id = ${rows[0].id}`)[0]!;
     await writeAcceptedWorkToFiles(sql, proposal);
+    // Accepted estimates get a work order right away so the shop can assign a
+    // worker. Idempotent (one WO per proposal). Never block the customer's
+    // accept if this fails; the shop can still open one from the proposal.
+    try {
+      await ensureWorkOrder(sql, proposal.id, "Accepted by customer");
+    } catch (err) {
+      console.error("[work-orders] auto-create on accept failed", err);
+    }
     const property = (await sql<Property>`select * from properties where id = ${proposal.property_id}`)[0]!;
     const company = asCompany(
       (await sql<Company>`select * from companies where id = ${proposal.company_id}`)[0]!,
@@ -3377,6 +3387,61 @@ export const acceptProposalPublic = createServerFn({ method: "POST" })
       }
     }
     return { ok: true as const, emailed };
+  });
+
+/**
+ * "Accept by phone": the shop records the client's verbal confirmation.
+ * Same acceptance side effects as acceptProposalPublic (accepted status,
+ * accepted_at, schedule hold, complimentary window, Property Record filing,
+ * work order auto-create, accepted-estimate email to the homeowner), plus an
+ * audit trail naming who recorded the verbal confirmation.
+ */
+export const acceptProposalVerbal = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { proposalId: string; note?: string | null }) => input)
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const { getSessionUser } = await import("@/lib/auth/verify.server");
+    const session = await getSessionUser();
+    const { company } = await requirePaidShop(sql, context.userId, session?.email);
+    const actor = session?.email || company.name;
+    const result = await acceptProposalVerbalForShop(
+      sql,
+      { proposalId: data.proposalId, companyId: company.id, actor, note: data.note ?? null },
+      {
+        fileAcceptedWork: (db, proposal) => writeAcceptedWorkToFiles(db, proposal as Proposal),
+        stampComplimentaryWindow: async (db, propertyId, startedAt) => {
+          const { stampComplimentaryWindow } = await import("./booking");
+          await stampComplimentaryWindow(db, propertyId, startedAt);
+        },
+        sundayOfWeek,
+      },
+    );
+    let emailed = false;
+    if (result.sendAcceptedEmail) {
+      try {
+        const proposal = (await sql<Proposal>`select * from proposals where id = ${data.proposalId}`)[0]!;
+        const property = (await sql<Property>`select * from properties where id = ${proposal.property_id}`)[0]!;
+        const items = await sql<ProposalItem>`
+          select * from proposal_items where proposal_id = ${proposal.id} order by sort_order
+        `;
+        const { deliverAcceptedEstimateEmail } = await import("./mail");
+        await deliverAcceptedEstimateEmail({
+          property,
+          proposal,
+          company,
+          items: items.map((i) =>
+            hydrateItem({ ...i, included: Boolean(i.included), optional: Boolean(i.optional) }),
+          ),
+          salesRep: await salesRepForProposal(sql, proposal),
+          salesReps: await salesRepsForProposal(sql, proposal),
+        });
+        emailed = true;
+      } catch (err) {
+        console.error("[mail] accepted estimate send failed (verbal)", err);
+      }
+    }
+    return { ok: true as const, already: result.already, emailed, workOrderId: result.workOrderId };
   });
 
 export const scheduleSoldEstimate = createServerFn({ method: "POST" })
@@ -4389,6 +4454,59 @@ export const deleteProposal = createServerFn({ method: "POST" })
     await sql`update jobs set proposal_id = null where proposal_id = ${proposal.id}`;
     await sql`delete from proposals where id = ${proposal.id} and company_id = ${company.id}`;
     return { ok: true as const, propertyId: proposal.property_id };
+  });
+
+/**
+ * "Duplicate as new draft": copies a proposal (title, cover note, template,
+ * cover photo, logo, payment link, salespeople, and every line item) into a
+ * new draft with a fresh share link, so a sent estimate can be reused.
+ */
+export const duplicateProposal = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((id: string) => id)
+  .handler(async ({ context, data: id }) => {
+    const sql = await getSql();
+    const { getSessionUser } = await import("@/lib/auth/verify.server");
+    const session = await getSessionUser();
+    const { company } = await requirePaidShop(sql, context.userId, session?.email);
+    const rows = await sql<Proposal>`
+      select * from proposals where id = ${id} and company_id = ${company.id} limit 1
+    `;
+    const src = rows[0];
+    if (!src) throw new Error("Proposal not found");
+    const newId = crypto.randomUUID();
+    await withTransaction(async (tx) => {
+      await tx`
+        insert into proposals (
+          id, company_id, property_id, template_id, share_token, title, status, cover_note, sent_at,
+          created_by, payment_link, sales_emails, cover_photo_src, logo_src
+        ) values (
+          ${newId}, ${company.id}, ${src.property_id}, ${src.template_id}, ${slugToken()},
+          ${src.title}, ${"draft"}, ${src.cover_note}, ${null},
+          ${context.userId}, ${src.payment_link ?? null}, ${src.sales_emails ?? null},
+          ${src.cover_photo_src ?? null}, ${src.logo_src ?? null}
+        )
+      `;
+      const items = await tx<ProposalItem>`
+        select * from proposal_items where proposal_id = ${src.id} order by sort_order
+      `;
+      for (const item of items) {
+        await tx`
+          insert into proposal_items (
+            id, proposal_id, sort_order, name, description, qty, unit, unit_price, unit_cost,
+            included, optional, category, manufacturer, product_name, sku, color,
+            location_note, warranty_years, warranty_terms, option_id
+          ) values (
+            ${crypto.randomUUID()}, ${newId}, ${item.sort_order}, ${item.name}, ${item.description},
+            ${num(item.qty)}, ${item.unit}, ${num(item.unit_price)}, ${item.unit_cost == null ? null : num(item.unit_cost)},
+            ${Boolean(item.included)}, ${Boolean(item.optional)}, ${item.category},
+            ${item.manufacturer}, ${item.product_name}, ${item.sku}, ${item.color},
+            ${item.location_note}, ${item.warranty_years}, ${item.warranty_terms}, ${item.option_id ?? null}
+          )
+        `;
+      }
+    });
+    return { id: newId };
   });
 
 export const adoptSampleHouse = createServerFn({ method: "POST" })
@@ -7526,6 +7644,23 @@ export const createWorkOrder = createServerFn({ method: "POST" })
     const bundle = await loadWorkOrderForProposal(sql, company.id, data.proposalId);
     if (!bundle) throw new Error("Work order not found");
     return bundle;
+  });
+
+/** Saved workers for the assignee dropdown. Empty + ready:false until migration 0064 runs. */
+export const listWorkers = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }): Promise<ShopWorkersResult> => {
+    const { sql, company } = await shopForWorkOrders(context.userId);
+    return listShopWorkers(sql, company.id);
+  });
+
+/** "+ Add worker": saves name + email to the shop's worker list and returns it. */
+export const addWorker = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { name: string; email: string }) => input)
+  .handler(async ({ context, data }): Promise<ShopWorker> => {
+    const { sql, company } = await shopForWorkOrders(context.userId);
+    return addShopWorker(sql, company.id, data);
   });
 
 export const updateWorkOrderStatus = createServerFn({ method: "POST" })
