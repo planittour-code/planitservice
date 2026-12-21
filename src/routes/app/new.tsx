@@ -938,10 +938,33 @@ function NewQuote() {
       {shownStep === 1 && (
         <div className="space-y-3">
           <p className="text-muted-foreground">
-            Start with the address. If this house already has a file, the measurements come with it.
+            Start with the client. Saved clients show as you type, and picking one fills in the blanks.
+            If the house already has a file, the measurements come with it.
           </p>
-          <div className="grid gap-2 sm:grid-cols-2">
-            <div className="relative sm:col-span-2">
+          <div className="grid gap-2">
+            {/* Row 1: client first, so saved and JobNimbus clients can be suggested while typing. */}
+            <div
+              className="relative"
+              onFocus={() => setClientOpen(true)}
+              onBlur={() => window.setTimeout(() => setClientOpen(false), 120)}
+            >
+              <div className="grid gap-2 sm:grid-cols-3">
+                <Field label="Homeowner" value={homeownerName} onChange={setHomeownerName} autoComplete="off" />
+                <Field
+                  label="Email"
+                  value={homeownerEmail}
+                  onChange={setHomeownerEmail}
+                  type="email"
+                  autoComplete="off"
+                />
+                <Field label="Phone" value={homeownerPhone} onChange={setHomeownerPhone} type="tel" autoComplete="off" />
+              </div>
+              {clientOpen && !streetOpen && clientMatches.length > 0 ? (
+                <ClientMatchList matches={clientMatches} onPick={(rec) => applySavedClient(rec, "pick")} />
+              ) : null}
+            </div>
+            {/* Row 2: street */}
+            <div className="relative">
               <Label htmlFor="street">Street/Existing Client house</Label>
               <Input
                 id="street"
@@ -960,84 +983,20 @@ function NewQuote() {
                 onKeyDown={onStreetKey}
               />
               {streetOpen && streetMatches.length > 0 ? (
-                <ul
+                <ClientMatchList
                   id="existing-houses"
-                  role="listbox"
-                  className="absolute z-20 mt-1 max-h-72 w-full overflow-auto rounded-md bg-card py-1 shadow-[var(--shadow-border-hover)]"
-                >
-                  {streetMatches.map((house, i) => (
-                    <li key={house.propertyId ?? `${house.addressLine}-${house.email}`} role="option" aria-selected={i === streetActive}>
-                      <button
-                        type="button"
-                        className={
-                          i === streetActive
-                            ? "w-full px-3 py-2.5 text-left text-sm bg-muted"
-                            : "w-full px-3 py-2.5 text-left text-sm hover:bg-muted"
-                        }
-                        onMouseDown={(e) => e.preventDefault()}
-                        onMouseEnter={() => setStreetActive(i)}
-                        onClick={() => pickExistingHouse(house)}
-                      >
-                        <span className="block font-medium">
-                          {house.addressLine}
-                          {house.city ? `, ${house.city}` : ""}
-                        </span>
-                        <span className="block text-xs text-muted-foreground">
-                          {[house.name, house.email, house.zip].filter(Boolean).join(" · ")}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                  matches={streetMatches}
+                  activeIndex={streetActive}
+                  onActive={setStreetActive}
+                  onPick={(rec) => pickExistingHouse(rec)}
+                />
               ) : null}
             </div>
-            <Field label="City" value={city} onChange={setCity} />
-            <div className="grid grid-cols-2 gap-2">
+            {/* Row 3: city, state, ZIP */}
+            <div className="grid gap-2 sm:grid-cols-[2fr_1fr_1fr]">
+              <Field label="City" value={city} onChange={setCity} />
               <Field label="State" value={state} onChange={setState} />
               <Field label="ZIP" value={zip} onChange={setZip} />
-            </div>
-            <div
-              className="relative sm:col-span-2"
-              onFocus={() => setClientOpen(true)}
-              onBlur={() => window.setTimeout(() => setClientOpen(false), 120)}
-            >
-              <div className="grid gap-2 sm:grid-cols-3">
-                <Field label="Homeowner" value={homeownerName} onChange={setHomeownerName} autoComplete="off" />
-                <Field
-                  label="Email"
-                  value={homeownerEmail}
-                  onChange={setHomeownerEmail}
-                  type="email"
-                  autoComplete="off"
-                />
-                <Field label="Phone" value={homeownerPhone} onChange={setHomeownerPhone} type="tel" autoComplete="off" />
-              </div>
-              {clientOpen && !streetOpen && clientMatches.length > 0 ? (
-                <ul
-                  role="listbox"
-                  aria-label="Saved clients"
-                  className="absolute z-20 mt-1 max-h-72 w-full overflow-auto rounded-md bg-card py-1 shadow-[var(--shadow-border-hover)]"
-                >
-                  <li className="px-3 py-1 text-xs text-muted-foreground">Saved clients — pick one to fill the blanks</li>
-                  {clientMatches.map((rec) => (
-                    <li key={rec.propertyId ?? `${rec.addressLine}-${rec.email}`} role="option" aria-selected={false}>
-                      <button
-                        type="button"
-                        className="w-full px-3 py-2.5 text-left text-sm hover:bg-muted"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => applySavedClient(rec, "pick")}
-                      >
-                        <span className="block font-medium">
-                          {[rec.name, rec.email].filter(Boolean).join(" · ") || rec.phone}
-                        </span>
-                        <span className="block text-xs text-muted-foreground">
-                          {[rec.addressLine, rec.city, rec.phone].filter(Boolean).join(" · ")}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
             </div>
           </div>
           {existing && (
@@ -1306,6 +1265,71 @@ function normalizeStreet(value: string) {
     .replace(/\b(boulevard|blvd)\b/g, "blvd")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function matchSourceLabel(rec: QuoteClientRecord) {
+  return rec.source === "jobnimbus" ? "JobNimbus" : "Saved";
+}
+
+/** Matching saved / JobNimbus clients. One click fills the remaining blank fields. */
+function ClientMatchList({
+  id,
+  matches,
+  activeIndex,
+  onActive,
+  onPick,
+}: {
+  id?: string;
+  matches: QuoteClientRecord[];
+  activeIndex?: number;
+  onActive?: (i: number) => void;
+  onPick: (rec: QuoteClientRecord) => void;
+}) {
+  return (
+    <ul
+      id={id}
+      role="listbox"
+      aria-label="Matching clients"
+      className="absolute z-20 mt-1 max-h-72 w-full overflow-auto rounded-md bg-card py-1 shadow-[var(--shadow-border-hover)]"
+    >
+      <li className="px-3 py-1 text-xs text-muted-foreground">Matching clients — pick one to fill the blanks</li>
+      {matches.map((rec, i) => (
+        <li
+          key={rec.propertyId ?? rec.jobnimbusId ?? `${rec.source}-${rec.addressLine}-${rec.email}-${i}`}
+          role="option"
+          aria-selected={activeIndex === i}
+        >
+          <button
+            type="button"
+            className={
+              activeIndex === i
+                ? "w-full px-3 py-2.5 text-left text-sm bg-muted"
+                : "w-full px-3 py-2.5 text-left text-sm hover:bg-muted"
+            }
+            onMouseDown={(e) => e.preventDefault()}
+            onMouseEnter={() => onActive?.(i)}
+            onClick={() => onPick(rec)}
+          >
+            <span className="flex items-center justify-between gap-2">
+              <span className="font-medium">{rec.name || rec.email || rec.phone || rec.addressLine}</span>
+              <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] tracking-wide text-muted-foreground uppercase">
+                {matchSourceLabel(rec)}
+              </span>
+            </span>
+            <span className="block text-xs text-muted-foreground">
+              {[
+                [rec.addressLine, rec.city, rec.state, rec.zip].filter(Boolean).join(", "),
+                rec.email,
+                rec.phone,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 function Field({

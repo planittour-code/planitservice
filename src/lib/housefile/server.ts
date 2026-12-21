@@ -17,6 +17,7 @@ import {
 } from "./work-orders";
 import { addShopWorker, listShopWorkers, type ShopWorker, type ShopWorkersResult } from "./workers";
 import {
+  isJobNimbusEnabledCompany,
   isJobNimbusWorkOrderType,
   jobNimbusPanelInfo,
   syncWorkOrderToJobNimbus,
@@ -61,8 +62,7 @@ import { FIELD_CATALOG } from "./fields";
 import { coverLetter } from "./cover-letter";
 import {
   clientForExistingHouse,
-  loadShopClientRecords,
-  searchShopClientRecords,
+  lookupQuoteClientMatches,
   shopPeopleFor,
 } from "./quote-client";
 import { estimateEmailSubject } from "./estimate-email";
@@ -2166,9 +2166,19 @@ export const lookupQuoteClients = createServerFn({ method: "GET" })
     const session = await getSessionUser();
     const company = await companyFor(sql, context.userId, session?.email);
     const shop = await shopPeopleFor(sql, company, { userId: context.userId, email: session?.email });
-    const records = await loadShopClientRecords(sql, company.id, shop);
+    // JobNimbus contacts only for Gutters Plus / Painting Plus, and only when the key is set.
+    const matches = await lookupQuoteClientMatches({
+      sql,
+      companyId: company.id,
+      shop,
+      query: data ?? {},
+      jobNimbus: {
+        enabled: isJobNimbusEnabledCompany(company.id),
+        apiKey: process.env.JOBNIMBUS_API_KEY,
+      },
+    });
     return {
-      matches: searchShopClientRecords(records, data ?? {}),
+      matches,
       shopEmails: shop.emails,
     };
   });
