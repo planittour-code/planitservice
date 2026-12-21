@@ -96,8 +96,8 @@ export type JobNimbusWorkOrderSource = {
   id: string;
   number: number;
   assignee_email: string | null;
-  start_date: string | null;
-  end_date: string | null;
+  start_date: string | Date | null;
+  end_date: string | Date | null;
   notes: string | null;
   show_prices: boolean;
 };
@@ -111,6 +111,23 @@ export function splitName(full: string | null | undefined): { first_name: string
   if (parts.length === 0) return { first_name: "", last_name: "" };
   if (parts.length === 1) return { first_name: parts[0]!, last_name: "" };
   return { first_name: parts.slice(0, -1).join(" "), last_name: parts[parts.length - 1]! };
+}
+
+/**
+ * Normalize a Postgres `date` value to "YYYY-MM-DD". Accepts ISO strings and
+ * JS `Date` objects (node-postgres returns dates as local-midnight Dates unless
+ * its type parser is overridden). Anything else returns null so a malformed
+ * value can never reach JobNimbus as "undefined/undefined/..." or NaN.
+ */
+export function isoDateDay(value: unknown): string | null {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 10);
+  }
+  if (typeof value === "string") {
+    const match = /^(\d{4}-\d{2}-\d{2})/.exec(value.trim());
+    return match ? match[1]! : null;
+  }
+  return null;
 }
 
 /** "YYYY-MM-DD" -> "MM/DD/YYYY" (JobNimbus all-day date format). */
@@ -242,8 +259,8 @@ export function buildJobNimbusWorkOrderPayload(input: {
     }),
     items: mapJobNimbusItems(input.items, wo.show_prices !== false),
   };
-  const start = clean(wo.start_date).slice(0, 10) || null;
-  const end = clean(wo.end_date).slice(0, 10) || null;
+  const start = isoDateDay(wo.start_date);
+  const end = isoDateDay(wo.end_date);
   if (start || end) {
     payload.all_day = true;
     if (start) {
@@ -380,11 +397,14 @@ async function jnRequest(
   }
   const text = await res.text().catch(() => "");
   if (!res.ok) {
-    if (res.status === 401 || res.status === 403) {
-      throw new JobNimbusApiError("JobNimbus rejected the API key. Check JOBNIMBUS_API_KEY in Netlify.");
-    }
     // Never echo the key; JobNimbus error bodies don't contain it, but keep it short.
     const detail = text.replace(/\s+/g, " ").trim().slice(0, 200);
+    if (res.status === 401) {
+      throw new JobNimbusApiError("JobNimbus rejected the API key. Check JOBNIMBUS_API_KEY in Netlify.");
+    }
+    if (res.status === 403) {
+      throw new JobNimbusApiError(`JobNimbus denied access (403)${detail ? `: ${detail}` : "."}`);
+    }
     throw new JobNimbusApiError(`JobNimbus returned an error (${res.status})${detail ? `: ${detail}` : "."}`);
   }
   if (!text.trim()) return null;
@@ -493,7 +513,9 @@ export async function syncWorkOrderToJobNimbus(
   opts: JobNimbusSyncOptions = {},
 ): Promise<JobNimbusSyncResult> {
   if (!isJobNimbusEnabledCompany(companyId)) throw new Error(JOBNIMBUS_NOT_ENABLED);
-  const apiKey = (opts.apiKey !== undefined ? opts.apiKey : process.env.JOBNIMBUS_API_KEY)?.trim();
+  const rawKey = opts.apiKey !== undefined ? opts.apiKey : process.env.JOBNIMBUS_API_KEY;
+  // Tolerate a key pasted into Netlify as "Bearer <token>".
+  const apiKey = rawKey?.replace(/^Bearer\s+/i, "").trim();
   if (!apiKey) throw new Error(JOBNIMBUS_NOT_CONFIGURED);
   const fetchImpl: FetchLike = opts.fetchImpl ?? ((url, init) => fetch(url, init));
   if (opts.type != null && !isJobNimbusWorkOrderType(opts.type)) throw new Error("Pick a valid JobNimbus work order type.");
@@ -536,8 +558,8 @@ export async function syncWorkOrderToJobNimbus(
     id: wo.id,
     number: Number(wo.number),
     assignee_email: wo.assignee_email,
-    start_date: wo.start_date ? String(wo.start_date).slice(0, 10) : null,
-    end_date: wo.end_date ? String(wo.end_date).slice(0, 10) : null,
+    start_date: isoDateDay(wo.start_date),
+    end_date: isoDateDay(wo.end_date),
     notes: wo.notes,
     show_prices: wo.show_prices !== false,
   };

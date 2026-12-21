@@ -419,3 +419,84 @@ test("UI and server gate JobNimbus to the enabled company", async () => {
   const mod = await readFile(join(root, "src/lib/housefile/jobnimbus.ts"), "utf8");
   assert.match(mod, /isJobNimbusEnabledCompany\(companyId\)/);
 });
+
+/** Wrap a sql runner so `date` columns come back as JS Date objects, like raw node-postgres / PGLite. */
+function withPgDateObjects(sql) {
+  const conv = (rows) =>
+    rows.map((row) => {
+      if (!row || typeof row !== "object") return row;
+      const out = { ...row };
+      for (const k of ["start_date", "end_date"]) {
+        if (typeof out[k] === "string" && /^\d{4}-\d{2}-\d{2}$/.test(out[k])) out[k] = new Date(`${out[k]}T00:00:00.000Z`);
+      }
+      return out;
+    });
+  const wrapped = async (strings, ...values) => conv(await sql(strings, ...values));
+  wrapped.query = async (text, params = []) => conv(await sql.query(text, params));
+  return wrapped;
+}
+
+test("regression: Postgres Date objects for start_date/end_date serialize to valid JobNimbus dates", async () => {
+  const { sql, tx } = await freshDb();
+  await seedCompany(sql, GP, "Gutters Plus");
+  const wo = await seedWorkOrder(sql, GP, { wo: { start_date: "2026-12-22", end_date: "2026-12-22" } });
+  const mock = mockJobNimbus({ emailHits: [{ jnid: "contact_email", email: "igor@example.org", is_active: true }] });
+  await tx((t) =>
+    jn.syncWorkOrderToJobNimbus(withPgDateObjects(t), GP, wo.id, "test", { apiKey: KEY, fetchImpl: mock.fetchImpl }),
+  );
+  const created = mock.posts("/api1/v2/workorders");
+  assert.equal(created.length, 1);
+  const body = created[0].body;
+  assert.equal(body.all_day, true);
+  assert.equal(body.all_day_start_date, "12/22/2026");
+  assert.equal(body.all_day_end_date, "12/22/2026");
+  assert.ok(Number.isFinite(body.date_start), `date_start finite, got ${body.date_start}`);
+  assert.ok(Number.isFinite(body.date_end), `date_end finite, got ${body.date_end}`);
+  assert.equal(body.date_start, Date.UTC(2026, 11, 22, 5) / 1000);
+  assert.doesNotMatch(JSON.stringify(body), /undefined/);
+});
+
+test("payload builder accepts Date objects and drops malformed date strings", () => {
+  const base = {
+    contactJnid: "c1",
+    type: "gutter_cleaning",
+    proposalTitle: "Gutters",
+    property: { address_line: "1 Main", city: "Marietta", state: "GA", zip: "30067", homeowner_name: "A", homeowner_email: null, homeowner_phone: null },
+    items: [],
+  };
+  const p = jn.buildJobNimbusWorkOrderPayload({
+    ...base,
+    workOrder: { id: "w1", number: 1, assignee_email: null, start_date: new Date("2026-12-22T00:00:00.000Z"), end_date: new Date("2026-12-23T00:00:00.000Z"), notes: null, show_prices: true },
+  });
+  assert.equal(p.all_day_start_date, "12/22/2026");
+  assert.equal(p.all_day_end_date, "12/23/2026");
+  const bad = jn.buildJobNimbusWorkOrderPayload({
+    ...base,
+    workOrder: { id: "w1", number: 1, assignee_email: null, start_date: "Tue Dec 22", end_date: null, notes: null, show_prices: true },
+  });
+  assert.equal(bad.all_day, undefined);
+  assert.equal(bad.all_day_start_date, undefined);
+  assert.equal(jn.isoDateDay(new Date("invalid")), null);
+  assert.equal(jn.isoDateDay("2026-12-22T05:00:00Z"), "2026-12-22");
+});
+
+test("a leading 'Bearer ' prefix on the API key is stripped", async () => {
+  const { sql, tx } = await freshDb();
+  await seedCompany(sql, GP, "Gutters Plus");
+  const wo = await seedWorkOrder(sql, GP);
+  const mock = mockJobNimbus({ emailHits: [{ jnid: "contact_email", email: "igor@example.org", is_active: true }] });
+  await tx((t) => jn.syncWorkOrderToJobNimbus(t, GP, wo.id, "test", { apiKey: `Bearer ${KEY}`, fetchImpl: mock.fetchImpl }));
+  assert.ok(mock.calls.length > 0);
+  for (const c of mock.calls) assert.equal(c.auth, `Bearer ${KEY}`);
+});
+
+test("403 is reported as denied access with detail, not as a bad key", async () => {
+  const { sql, tx } = await freshDb();
+  await seedCompany(sql, GP, "Gutters Plus");
+  const wo = await seedWorkOrder(sql, GP);
+  const mock = mockJobNimbus({ failCreate: { status: 403, body: "not permitted" } });
+  await assert.rejects(
+    tx((t) => jn.syncWorkOrderToJobNimbus(t, GP, wo.id, "test", { apiKey: KEY, fetchImpl: mock.fetchImpl })),
+    (e) => /denied access \(403\)/.test(e.message) && !/rejected the API key/.test(e.message),
+  );
+});
