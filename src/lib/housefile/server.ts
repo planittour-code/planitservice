@@ -59,6 +59,12 @@ import {
 } from "./kits";
 import { FIELD_CATALOG } from "./fields";
 import { coverLetter } from "./cover-letter";
+import {
+  clientForExistingHouse,
+  loadShopClientRecords,
+  searchShopClientRecords,
+  shopPeopleFor,
+} from "./quote-client";
 import { estimateEmailSubject } from "./estimate-email";
 import { num, shopSlugFromName, slugToken } from "./format";
 import {
@@ -2145,6 +2151,28 @@ export type WizardInput = {
   saveOnly?: boolean;
 };
 
+
+/**
+ * Start a Quote: saved clients/houses for the signed-in shop only, matching what
+ * the contractor typed (address, client name, email, or phone). Records whose
+ * stored client is the shop's own person come back with blank client fields.
+ */
+export const lookupQuoteClients = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator((input: { address?: string; name?: string; email?: string; phone?: string }) => input)
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const { getSessionUser } = await import("@/lib/auth/verify.server");
+    const session = await getSessionUser();
+    const company = await companyFor(sql, context.userId, session?.email);
+    const shop = await shopPeopleFor(sql, company, { userId: context.userId, email: session?.email });
+    const records = await loadShopClientRecords(sql, company.id, shop);
+    return {
+      matches: searchShopClientRecords(records, data ?? {}),
+      shopEmails: shop.emails,
+    };
+  });
+
 export const getQuoteHouse = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .validator((propertyId: string) => propertyId)
@@ -2264,9 +2292,39 @@ export const createProposalFromWizard = createServerFn({ method: "POST" })
       throw new Error("Add a line item from materials before sending.");
     }
 
+    // The shop's own people are never a quote's client unless typed on purpose;
+    // a house whose stored client is the shop (or a draft placeholder) takes the
+    // client entered on this quote instead.
+    const shopPeople = await shopPeopleFor(sql, company, { userId: context.userId, email: session?.email });
+    const typedClient = { name: data.homeownerName, email: data.homeownerEmail };
+    const adoptTypedClient = async (row: Property): Promise<Property> => {
+      if (row.homeowner_user_id) return row;
+      const next = clientForExistingHouse(
+        { name: row.homeowner_name, email: row.homeowner_email },
+        typedClient,
+        shopPeople,
+      );
+      const phone = data.homeownerPhone?.trim() || null;
+      if (!next.replaceStored || !next.name || !next.email) {
+        if (phone && !row.homeowner_phone) {
+          await sql`update properties set homeowner_phone = ${phone} where id = ${row.id}`;
+          return { ...row, homeowner_phone: phone };
+        }
+        return row;
+      }
+      await sql`
+        update properties
+        set homeowner_name = ${next.name},
+            homeowner_email = ${next.email},
+            homeowner_phone = coalesce(${phone}, homeowner_phone)
+        where id = ${row.id} and company_id = ${company.id}
+      `;
+      return (await sql<Property>`select * from properties where id = ${row.id}`)[0]!;
+    };
+
     let property: Property;
     if (data.propertyId) {
-      property = await requireOwnedProperty(sql, company.id, data.propertyId);
+      property = await adoptTypedClient(await requireOwnedProperty(sql, company.id, data.propertyId));
     } else {
       const address = data.addressLine.trim();
       const name = data.homeownerName.trim();
@@ -2281,7 +2339,7 @@ export const createProposalFromWizard = createServerFn({ method: "POST" })
         sameAddress(row, { address_line: address, zip }),
       );
       if (existingAtAddress) {
-        property = existingAtAddress;
+        property = await adoptTypedClient(existingAtAddress);
       } else {
         const id = crypto.randomUUID();
         await sql`

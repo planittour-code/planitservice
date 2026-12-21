@@ -55,6 +55,7 @@ import { namedShopInviteToken } from "@/lib/housefile/invite";
 import {
   addCustomWork,
   createProposalFromWizard,
+  lookupQuoteClients,
   getDashboard,
   getNamedWorkInvite,
   getQuoteHouse,
@@ -65,6 +66,13 @@ import {
   standardizeAddress,
 } from "@/lib/housefile/server";
 import { normalizePaymentLink, shopPaymentLinkForWork } from "@/lib/housefile/payment";
+import {
+  clientFromRecord,
+  exactShopClientMatch,
+  fillBlankClientFields,
+  type QuoteClientRecord,
+  type ShopPeople,
+} from "@/lib/housefile/quote-client";
 
 const queryString = z.preprocess(
   (v) => (v == null || v === "" ? undefined : String(v)),
@@ -146,6 +154,7 @@ function NewQuote() {
   const [housePhotos, setHousePhotos] = useState<string[]>([]);
   const lastPropertyId = useRef(propertyId);
   const [streetOpen, setStreetOpen] = useState(false);
+  const [clientOpen, setClientOpen] = useState(false);
   const [streetActive, setStreetActive] = useState(0);
   const streetBlur = useRef<number | null>(null);
   const [sent, setSent] = useState<Awaited<ReturnType<typeof createProposalFromWizard>> | null>(null);
@@ -208,24 +217,6 @@ function NewQuote() {
   const templateId = work ? templateFor(work, takeoff) : "";
   const houses = dash.data?.properties ?? [];
   const existing = houses.find((p) => p.id === propertyId);
-  const streetMatches = useMemo(() => {
-    const raw = addressLine.trim();
-    if (raw.length < 2 || !houses.length) return [];
-    const needle = normalizeStreet(raw);
-    const nameNeedle = raw.toLowerCase();
-    return houses
-      .filter((p) => {
-        if (p.id === propertyId) return false;
-        const street = normalizeStreet(p.address_line);
-        const hay = `${p.homeowner_name} ${p.city} ${p.zip}`.toLowerCase();
-        return (
-          street.includes(needle) ||
-          needle.includes(street) ||
-          hay.includes(nameNeedle)
-        );
-      })
-      .slice(0, 8);
-  }, [houses, addressLine, propertyId]);
   const jobAddress = existing?.address_line || addressLine;
   const jobCity = existing?.city || city;
   const jobState = existing?.state || state;
@@ -246,11 +237,122 @@ function NewQuote() {
     enabled: Boolean(user && propertyId),
   });
 
+  // Client name/email start blank: the signed-in shop user is never the client.
+  // Saved clients come from the shop's own records (debounced, shop-scoped lookup).
+  const [lookupInput, setLookupInput] = useState({ address: "", name: "", email: "", phone: "" });
+  const clientLookup = useQuery({
+    queryKey: ["quote-client-lookup", lookupInput],
+    queryFn: () => lookupQuoteClients({ data: lookupInput }),
+    enabled: Boolean(
+      user &&
+        (lookupInput.address.trim().length >= 2 ||
+          lookupInput.name.trim().length >= 2 ||
+          lookupInput.email.trim().length >= 2 ||
+          lookupInput.phone.replace(/\D/g, "").length >= 3),
+    ),
+    staleTime: 30_000,
+    placeholderData: (prev) => prev,
+  });
+  const shopPeople = useMemo<ShopPeople>(() => {
+    const emails = new Set<string>();
+    const names = new Set<string>();
+    const addEmail = (v?: string | null) => {
+      const e = (v ?? "").trim().toLowerCase();
+      if (e.includes("@")) emails.add(e);
+    };
+    const addName = (v?: string | null) => {
+      const n = (v ?? "").trim().toLowerCase();
+      if (n) names.add(n);
+    };
+    addEmail(user?.primaryEmail);
+    addName(user?.displayName);
+    addEmail(dash.data?.company.email);
+    for (const m of teamQ.data?.members ?? []) {
+      addEmail(m.email);
+      addName(m.name);
+    }
+    for (const e of clientLookup.data?.shopEmails ?? []) addEmail(e);
+    return { emails: [...emails], names: [...names] };
+  }, [
+    user?.primaryEmail,
+    user?.displayName,
+    dash.data?.company.email,
+    teamQ.data?.members,
+    clientLookup.data?.shopEmails,
+  ]);
+
   useEffect(() => {
-    if (!user) return;
-    setHomeownerName((n) => n || user.displayName || "");
-    setHomeownerEmail((e) => e || user.primaryEmail || "");
-  }, [user?.id, user?.displayName, user?.primaryEmail]);
+    const t = window.setTimeout(
+      () =>
+        setLookupInput({
+          address: addressLine,
+          name: homeownerName,
+          email: homeownerEmail,
+          phone: homeownerPhone,
+        }),
+      200,
+    );
+    return () => window.clearTimeout(t);
+  }, [addressLine, homeownerName, homeownerEmail, homeownerPhone]);
+
+  const savedMatches = clientLookup.data?.matches ?? [];
+  const streetMatches = savedMatches.filter((r) => r.propertyId !== propertyId || !propertyId);
+  const clientMatches = savedMatches.filter(
+    (r) => (r.name || r.email || r.phone) && (r.propertyId !== propertyId || !propertyId),
+  );
+  const autoFilledFor = useRef("");
+
+  function currentFields() {
+    return {
+      addressLine,
+      city,
+      state,
+      zip,
+      name: homeownerName,
+      email: homeownerEmail,
+      phone: homeownerPhone,
+    };
+  }
+
+  function applySavedClient(record: QuoteClientRecord, mode: "pick" | "auto") {
+    const cur = currentFields();
+    const next = fillBlankClientFields(cur, record, "GA");
+    if (mode === "pick") {
+      // The street box doubles as the search box: a partial street it matched becomes the saved street.
+      const typed = cur.addressLine.trim().toLowerCase();
+      if (
+        record.addressLine &&
+        typed &&
+        typed !== record.addressLine.toLowerCase() &&
+        (record.addressLine.toLowerCase().includes(typed) ||
+          normalizeStreet(record.addressLine).includes(normalizeStreet(typed)))
+      ) {
+        next.addressLine = record.addressLine;
+      }
+    }
+    setAddressLine(next.addressLine);
+    setCity(next.city);
+    setState(next.state);
+    setZip(next.zip);
+    setHomeownerName(next.name);
+    setHomeownerEmail(next.email);
+    setHomeownerPhone(next.phone);
+    if (record.propertyId) setPropertyId(record.propertyId);
+    setStreetOpen(false);
+    setClientOpen(false);
+  }
+
+  // Exact saved address or client email: fill the blanks without a click.
+  useEffect(() => {
+    if (!user || propertyId || !savedMatches.length) return;
+    const hit = exactShopClientMatch(savedMatches, { addressLine, zip, email: homeownerEmail });
+    if (!hit) return;
+    const key = `${hit.propertyId ?? hit.addressLine}|${hit.email}`;
+    if (autoFilledFor.current === key) return;
+    autoFilledFor.current = key;
+    applySavedClient(hit, "auto");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when saved matches or typed address/email change
+  }, [savedMatches, addressLine, zip, homeownerEmail, propertyId, user]);
 
   useEffect(() => {
     const rfp = rfpQ.data?.rfp;
@@ -429,6 +531,13 @@ function NewQuote() {
     work?.name && takeoff.__kit_name
       ? `${work.name} — ${takeoff.__kit_name}`
       : work?.name || inviteQ.data?.invite.title || "Estimate";
+  /** Client shown for the quote: typed values first, then the selected house's real client. */
+  const existingClient = existing
+    ? clientFromRecord({ name: existing.homeowner_name, email: existing.homeowner_email }, shopPeople)
+    : { name: "", email: "" };
+  const shownClientName = homeownerName || existingClient.name;
+  const shownClientEmail = homeownerEmail || existingClient.email;
+
   const invoicePreview = useMemo((): InvoiceView | null => {
     if (!isDrainageInvoice(quoteTitle)) return null;
     const billed = (estimateReady(estimate) ? toQuoteLines(estimate, book) : lines).filter((line) => line.included);
@@ -452,8 +561,8 @@ function NewQuote() {
         option_id: line.optionId ?? null,
       })),
       property: {
-        homeowner_name: existing?.homeowner_name || homeownerName || "Homeowner",
-        homeowner_email: existing?.homeowner_email || homeownerEmail,
+        homeowner_name: shownClientName || "Homeowner",
+        homeowner_email: shownClientEmail,
         homeowner_phone: homeownerPhone || existing?.homeowner_phone || null,
         address_line: existing?.address_line || addressLine || "Job address",
         city: existing?.city || city,
@@ -511,8 +620,8 @@ function NewQuote() {
         data: {
           saveOnly: saveOnly === true,
           propertyId: propertyId || undefined,
-          homeownerName: existing?.homeowner_name || homeownerName,
-          homeownerEmail: existing?.homeowner_email || homeownerEmail,
+          homeownerName: shownClientName,
+          homeownerEmail: shownClientEmail,
           homeownerPhone,
           addressLine: existing?.address_line || addressLine,
           city: existing?.city || city,
@@ -544,13 +653,27 @@ function NewQuote() {
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not send"),
   });
 
+  // A selected house whose saved client is the shop itself (or a draft placeholder)
+  // needs the real client typed on this quote.
+  const existingNeedsClient = Boolean(
+    existing &&
+      (() => {
+        const saved = clientFromRecord(
+          { name: existing.homeowner_name, email: existing.homeowner_email },
+          shopPeople,
+        );
+        return !saved.name || !saved.email;
+      })(),
+  );
+
   const addressReady = Boolean(
-    propertyId || (homeownerName.trim() && homeownerEmail.trim() && addressLine.trim()),
+    (propertyId && (!existingNeedsClient || (homeownerName.trim() && homeownerEmail.trim()))) ||
+      (!propertyId && homeownerName.trim() && homeownerEmail.trim() && addressLine.trim()),
   );
   const sendBlockers = (() => {
     const issues: string[] = [];
-    if (user && !propertyId) {
-      if (!addressLine.trim()) issues.push("Street address");
+    if (user && (!propertyId || existingNeedsClient)) {
+      if (!propertyId && !addressLine.trim()) issues.push("Street address");
       if (!homeownerName.trim()) issues.push("Homeowner name");
       if (!homeownerEmail.trim()) issues.push("Homeowner email");
     }
@@ -609,17 +732,47 @@ function NewQuote() {
     }));
   }
 
-  function pickExistingHouse(house: (typeof houses)[number]) {
-    setPropertyId(house.id);
-    setAddressLine(house.address_line);
-    setCity(house.city);
-    setState(house.state);
-    setZip(house.zip);
-    setHomeownerName(house.homeowner_name);
-    setHomeownerEmail(house.homeowner_email);
-    setHomeownerPhone(house.homeowner_phone ?? "");
-    setStreetOpen(false);
+  function savedFromHouse(house: (typeof houses)[number]): QuoteClientRecord {
+    const client = clientFromRecord(
+      { name: house.homeowner_name, email: house.homeowner_email },
+      shopPeople,
+    );
+    const clean = (v: string | null | undefined) => ((v ?? "").trim() === "—" ? "" : (v ?? "").trim());
+    return {
+      propertyId: house.id,
+      source: "property",
+      addressLine: clean(house.address_line),
+      city: clean(house.city),
+      state: clean(house.state),
+      zip: clean(house.zip),
+      name: client.name,
+      email: client.email,
+      phone: clean(house.homeowner_phone),
+    };
   }
+
+  function pickExistingHouse(record: QuoteClientRecord) {
+    applySavedClient(record, "pick");
+  }
+
+
+  const loadedHouseFor = useRef("");
+  useEffect(() => {
+    if (!existing || loadedHouseFor.current === existing.id) return;
+    if (teamQ.isLoading || dash.isLoading) return;
+    loadedHouseFor.current = existing.id;
+    const rec = savedFromHouse(existing);
+    const next = fillBlankClientFields(currentFields(), rec, "GA");
+    setAddressLine(next.addressLine);
+    setCity(next.city);
+    setState(next.state);
+    setZip(next.zip);
+    setHomeownerName(next.name);
+    setHomeownerEmail(next.email);
+    setHomeownerPhone(next.phone);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per selected house
+  }, [existing?.id, teamQ.isLoading, dash.isLoading]);
+
 
   function onStreetChange(value: string) {
     setAddressLine(value);
@@ -758,7 +911,7 @@ function NewQuote() {
           city={usingDemo ? MAPLE_DEMO.city : jobCity}
           state={usingDemo ? MAPLE_DEMO.state : jobState}
           zip={usingDemo ? MAPLE_DEMO.zip : jobZip}
-          name={usingDemo ? MAPLE_DEMO.name : existing?.homeowner_name || homeownerName}
+          name={usingDemo ? MAPLE_DEMO.name : shownClientName}
           photo={
             usingDemo
               ? MAPLE_DEMO.photo
@@ -813,7 +966,7 @@ function NewQuote() {
                   className="absolute z-20 mt-1 max-h-72 w-full overflow-auto rounded-md bg-card py-1 shadow-[var(--shadow-border-hover)]"
                 >
                   {streetMatches.map((house, i) => (
-                    <li key={house.id} role="option" aria-selected={i === streetActive}>
+                    <li key={house.propertyId ?? `${house.addressLine}-${house.email}`} role="option" aria-selected={i === streetActive}>
                       <button
                         type="button"
                         className={
@@ -826,12 +979,11 @@ function NewQuote() {
                         onClick={() => pickExistingHouse(house)}
                       >
                         <span className="block font-medium">
-                          {house.address_line}
+                          {house.addressLine}
                           {house.city ? `, ${house.city}` : ""}
                         </span>
                         <span className="block text-xs text-muted-foreground">
-                          {house.homeowner_name}
-                          {house.zip ? ` · ${house.zip}` : ""}
+                          {[house.name, house.email, house.zip].filter(Boolean).join(" · ")}
                         </span>
                       </button>
                     </li>
@@ -844,9 +996,49 @@ function NewQuote() {
               <Field label="State" value={state} onChange={setState} />
               <Field label="ZIP" value={zip} onChange={setZip} />
             </div>
-            <Field label="Homeowner" value={homeownerName} onChange={setHomeownerName} />
-            <Field label="Email" value={homeownerEmail} onChange={setHomeownerEmail} type="email" />
-            <Field label="Phone" value={homeownerPhone} onChange={setHomeownerPhone} />
+            <div
+              className="relative sm:col-span-2"
+              onFocus={() => setClientOpen(true)}
+              onBlur={() => window.setTimeout(() => setClientOpen(false), 120)}
+            >
+              <div className="grid gap-2 sm:grid-cols-3">
+                <Field label="Homeowner" value={homeownerName} onChange={setHomeownerName} autoComplete="off" />
+                <Field
+                  label="Email"
+                  value={homeownerEmail}
+                  onChange={setHomeownerEmail}
+                  type="email"
+                  autoComplete="off"
+                />
+                <Field label="Phone" value={homeownerPhone} onChange={setHomeownerPhone} type="tel" autoComplete="off" />
+              </div>
+              {clientOpen && !streetOpen && clientMatches.length > 0 ? (
+                <ul
+                  role="listbox"
+                  aria-label="Saved clients"
+                  className="absolute z-20 mt-1 max-h-72 w-full overflow-auto rounded-md bg-card py-1 shadow-[var(--shadow-border-hover)]"
+                >
+                  <li className="px-3 py-1 text-xs text-muted-foreground">Saved clients — pick one to fill the blanks</li>
+                  {clientMatches.map((rec) => (
+                    <li key={rec.propertyId ?? `${rec.addressLine}-${rec.email}`} role="option" aria-selected={false}>
+                      <button
+                        type="button"
+                        className="w-full px-3 py-2.5 text-left text-sm hover:bg-muted"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => applySavedClient(rec, "pick")}
+                      >
+                        <span className="block font-medium">
+                          {[rec.name, rec.email].filter(Boolean).join(" · ") || rec.phone}
+                        </span>
+                        <span className="block text-xs text-muted-foreground">
+                          {[rec.addressLine, rec.city, rec.phone].filter(Boolean).join(" · ")}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
           </div>
           {existing && (
             <p className="text-sm text-muted-foreground">
@@ -939,7 +1131,7 @@ function NewQuote() {
             </p>
             <p className="text-sm text-muted-foreground">
               {propertyId
-                ? `${existing?.address_line} · ${existing?.homeowner_name}`
+                ? `${existing?.address_line} · ${shownClientName}`
                 : `${addressLine}, ${city}, ${state} ${zip} · ${homeownerName}`}
             </p>
           </div>
@@ -988,10 +1180,10 @@ function NewQuote() {
             <QuotePreview lines={lines} total={total} />
           )}
           <p className="text-sm text-muted-foreground">
-            Send Estimate emails this to {homeownerName || existing?.homeowner_name || "the homeowner"}
+            Send Estimate emails this to {shownClientName || "the homeowner"}
             and the office on this File, then writes the measurements onto the Property Record.
           </p>
-          {!propertyId && (
+          {(!propertyId || existingNeedsClient) && (
             <div className="grid gap-3 rounded-xl bg-card p-4 shadow-[var(--shadow-border)] sm:grid-cols-2">
               <p className="text-sm text-muted-foreground sm:col-span-2">
                 Who should receive this estimate? We need a name and email to send it.
@@ -1121,17 +1313,25 @@ function Field({
   value,
   onChange,
   type = "text",
+  autoComplete,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   type?: string;
+  autoComplete?: string;
 }) {
   const id = label.toLowerCase();
   return (
     <div className="space-y-0.5">
       <Label htmlFor={id}>{label}</Label>
-      <Input id={id} type={type} value={value} onChange={(e) => onChange(e.target.value)} />
+      <Input
+        id={id}
+        type={type}
+        value={value}
+        autoComplete={autoComplete}
+        onChange={(e) => onChange(e.target.value)}
+      />
     </div>
   );
 }
