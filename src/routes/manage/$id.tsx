@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { LiveMapGallery } from "@/components/live-map-gallery";
 import { PropertyInvoices } from "@/components/invoice-panel";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -100,7 +101,6 @@ function ManageRecord() {
   const p = house.property;
   const open = tasks.filter((t) => !t.completed_at);
   const due = open.filter((t) => new Date(t.due_on) <= new Date(Date.now() + 14 * 86400000));
-  const hero = house.photos.find((ph) => ph.category === "exterior") ?? house.photos[0];
   const agreed = acceptedEstimates ?? [];
 
   const sections = agreed.length
@@ -110,13 +110,13 @@ function ManageRecord() {
   return (
     <div className="relative space-y-6 pr-14 sm:pr-16">
       <FileSectionNav sections={sections} />
-      {hero && (
-        <img
-          src={hero.src}
-          alt=""
-          className="aspect-[16/9] w-full rounded-xl object-cover shadow-[var(--shadow-border)]"
-        />
-      )}
+      <LiveMapGallery
+        address={p.address_line}
+        city={p.city}
+        state={p.state}
+        zip={p.zip}
+        photos={house.photos}
+      />
       <header className="space-y-2">
         <p className="text-sm tracking-wide text-muted-foreground uppercase">Property Record</p>
         <h1 className="font-display text-3xl font-medium tracking-tight">{p.address_line}</h1>

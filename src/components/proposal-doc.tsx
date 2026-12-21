@@ -12,7 +12,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { StreetView } from "@/components/street-view";
+import { LiveMapGallery } from "@/components/live-map-gallery";
+import {
+  estimateGalleryPhotos,
+  isSavedMapPhoto,
+  uploadedPhotos,
+} from "@/lib/housefile/live-map-gallery";
 import { InvoiceDoc } from "@/components/invoice-doc";
 import { Mark } from "@/components/logo";
 import { estimateEmailCopy } from "@/lib/housefile/estimate-email";
@@ -411,31 +416,19 @@ export function ProposalDoc({
   );
 }
 
-function estimateHeroSrc(bundle: ProposalBundle) {
-  return (
-    bundle.proposal.cover_photo_src ||
-    bundle.house.photos.find((p) => p.category === "exterior")?.src ||
-    bundle.house.photos[0]?.src ||
-    null
-  );
-}
-
 function EstimateHero({ bundle }: { bundle: ProposalBundle }) {
-  const src = estimateHeroSrc(bundle);
   const p = bundle.property;
-  if (src) {
-    return (
-      <img
-        src={src}
-        alt={p.address_line}
-        className="aspect-[16/9] min-h-40 w-full rounded-xl object-cover shadow-[var(--shadow-border)]"
-      />
-    );
-  }
+  // The live address map / Street View stays image #1. Uploaded photos follow as
+  // #2, #3, ... A Featured photo the contractor picked leads the uploaded photos.
+  const photos = estimateGalleryPhotos(bundle.house.photos, bundle.proposal.cover_photo_src);
   return (
-    <div className="overflow-hidden rounded-xl shadow-[var(--shadow-border)]">
-      <StreetView address={p.address_line} city={p.city} state={p.state} zip={p.zip} />
-    </div>
+    <LiveMapGallery
+      address={p.address_line}
+      city={p.city}
+      state={p.state}
+      zip={p.zip}
+      photos={photos}
+    />
   );
 }
 
@@ -459,7 +452,8 @@ function ContractorMeta({
     (bundle.salesReps ?? []).map((r) => r.email.trim().toLowerCase()).filter(Boolean).slice(0, 2),
   );
   const [drafting, setDrafting] = useState(false);
-  const photos = bundle.house.photos;
+  const photos = uploadedPhotos(bundle.house.photos);
+  const pickedIsMap = Boolean(photo && isSavedMapPhoto({ src: photo }));
   const team = useQuery({ queryKey: ["team"], queryFn: () => listTeam() });
   return (
     <div className="space-y-3 rounded-xl bg-card p-4 shadow-[var(--shadow-border)]">
@@ -503,7 +497,8 @@ function ContractorMeta({
       <div className="space-y-2">
         <Label>Featured photo</Label>
         <p className="text-sm text-muted-foreground">
-          Shows at the top of the estimate. If you do not pick one, the map is used.
+          The live map stays first at the top of the estimate. A featured photo shows right after
+          it, ahead of the other photos.
         </p>
         <div className="flex flex-wrap gap-2">
           <button
@@ -511,7 +506,7 @@ function ContractorMeta({
             onClick={() => setPhoto(null)}
             className={cn(
               "h-7 rounded-md px-2 text-xs shadow-[var(--shadow-border)]",
-              photo === null ? "bg-primary text-primary-foreground" : "bg-card",
+              photo === null || pickedIsMap ? "bg-primary text-primary-foreground" : "bg-card",
             )}
           >
             Use the map
@@ -523,7 +518,7 @@ function ContractorMeta({
               onClick={() => setPhoto(ph.src)}
               className={cn(
                 "overflow-hidden rounded-md shadow-[var(--shadow-border)]",
-                photo === ph.src && "ring-2 ring-ring",
+                photo === ph.src && !pickedIsMap && "ring-2 ring-ring",
               )}
             >
               <img src={ph.src} alt="" className="size-14 object-cover" />

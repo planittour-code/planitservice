@@ -1,9 +1,9 @@
-import { Camera, X } from "lucide-react";
+import { Camera } from "lucide-react";
 import { useRef } from "react";
-import { StreetView } from "@/components/street-view";
+import { LiveMapGallery } from "@/components/live-map-gallery";
+import { uploadedPhotoSrcs } from "@/lib/housefile/live-map-gallery";
 import { compressImage } from "@/lib/housefile/image";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
 
 export const MAPLE_DEMO = {
   address: "142 Maple Street",
@@ -51,8 +51,12 @@ export function QuoteHouseBanner({
   const inputRef = useRef<HTMLInputElement>(null);
   const place = [city, state, zip].filter(Boolean).join(" ");
   const line = address || "Enter the job address";
-  const gallery = (photos?.length ? photos : photo ? [photo] : []).slice(0, HOUSE_PHOTO_MAX);
-  const hero = gallery[0] ?? photo;
+  // The live address map is image #1; uploaded photos follow as #2, #3, ...
+  const gallery = uploadedPhotoSrcs(photos?.length ? photos : photo ? [photo] : []).slice(
+    0,
+    HOUSE_PHOTO_MAX,
+  );
+  const hasAddress = Boolean(address?.trim());
   const canAdd = Boolean(onAddPhoto) && gallery.length < HOUSE_PHOTO_MAX;
 
   async function onPick(files: FileList | null) {
@@ -72,7 +76,7 @@ export function QuoteHouseBanner({
   const addControl = canAdd ? (
     <label className="inline-flex h-7 cursor-pointer items-center gap-2 rounded-md bg-card/95 px-2 text-xs font-medium shadow-[var(--shadow-border)]">
       <Camera className="size-4" />
-      {gallery.length ? "Add photo" : "Add photo"}
+      Add photo
       <input
         ref={inputRef}
         type="file"
@@ -86,15 +90,29 @@ export function QuoteHouseBanner({
 
   return (
     <figure className="overflow-hidden rounded-xl bg-card shadow-[var(--shadow-border)]">
-      {hero ? (
-        <div className="relative">
-          <img src={hero} alt="" className="aspect-[16/9] w-full object-cover" />
-          {addControl ? <div className="absolute right-3 bottom-3">{addControl}</div> : null}
-        </div>
-      ) : address ? (
-        <div className="relative">
-          <StreetView lat={lat} lng={lng} address={address} city={city} state={state} zip={zip} />
-          {addControl ? <div className="absolute top-3 right-3">{addControl}</div> : null}
+      {hasAddress || gallery.length ? (
+        <div className="p-0">
+          <LiveMapGallery
+            address={address}
+            city={city}
+            state={state}
+            zip={zip}
+            lat={lat}
+            lng={lng}
+            photos={gallery.map((src) => ({ src }))}
+            frameClassName=""
+            className="[&>ul]:px-3 [&>ul]:pt-3"
+            overlay={
+              addControl ? (
+                <div
+                  className={hasAddress ? "absolute top-3 right-3" : "absolute right-3 bottom-3"}
+                >
+                  {addControl}
+                </div>
+              ) : null
+            }
+            onRemovePhoto={onRemovePhoto}
+          />
         </div>
       ) : canAdd ? (
         <label className="flex aspect-[16/9] cursor-pointer flex-col items-center justify-center gap-2 bg-muted text-sm text-muted-foreground">
@@ -113,27 +131,6 @@ export function QuoteHouseBanner({
         <div className="flex aspect-[16/9] flex-col items-center justify-center gap-2 bg-muted text-sm text-muted-foreground">
           <Camera className="size-6 text-primary" />
           House photo
-        </div>
-      )}
-      {gallery.length > 0 && (
-        <div className="grid grid-cols-4 gap-1.5 px-3 pt-3 sm:grid-cols-8">
-          {gallery.map((src, i) => (
-            <div key={`${src.slice(0, 24)}-${i}`} className="relative overflow-hidden rounded-md bg-muted">
-              <img src={src} alt="" className="aspect-square w-full object-cover" />
-              {onRemovePhoto && (
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  className="absolute top-0.5 right-0.5 size-7 bg-background/90"
-                  aria-label="Remove house photo"
-                  onClick={() => onRemovePhoto(src)}
-                >
-                  <X className="size-3" />
-                </Button>
-              )}
-            </div>
-          ))}
         </div>
       )}
       <figcaption className="space-y-0.5 px-4 py-3">

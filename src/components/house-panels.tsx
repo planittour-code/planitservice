@@ -3,6 +3,8 @@ import { WorkOrderStatusLine } from "@/components/work-order-panel";
 import { Camera, ChevronDown, Copy, Mail } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
+import { StreetView } from "@/components/street-view";
+import { uploadedPhotos } from "@/lib/housefile/live-map-gallery";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -230,13 +232,17 @@ export function PhotoGrid({
     setPending({ file: f, preview });
   }
 
-  const thumbs = file.photos.slice(0, 5);
+  // Uploaded photos only. The live address map is shown first and is never a saved photo.
+  const photos = uploadedPhotos(file.photos);
+  const address = file.property;
+  const hasLiveMap = Boolean(address.address_line?.trim());
+  const thumbs = photos.slice(0, 5);
   return (
     <RecordSection
       title="Photos"
       blurb="Start here. Add elevations, rooms, and equipment tags. These stay with the address."
-      photo={file.photos[0]?.src ?? CATEGORY_PHOTO.house}
-      countLabel={`${file.photos.length} on file`}
+      photo={photos[0]?.src ?? CATEGORY_PHOTO.house}
+      countLabel={`${photos.length} on file`}
       chips={
         thumbs.length ? (
           <ul className="flex flex-wrap gap-1.5">
@@ -249,9 +255,9 @@ export function PhotoGrid({
                 />
               </li>
             ))}
-            {file.photos.length > thumbs.length ? (
+            {photos.length > thumbs.length ? (
               <li className="grid size-8 place-items-center rounded-full bg-muted text-[11px] font-semibold text-muted-foreground">
-                +{file.photos.length - thumbs.length}
+                +{photos.length - thumbs.length}
               </li>
             ) : null}
           </ul>
@@ -265,8 +271,19 @@ export function PhotoGrid({
             : "grid grid-cols-2 gap-3 md:grid-cols-3"
         }
       >
-        {file.photos.map((p) => (
-          <figure key={p.id} className="overflow-hidden rounded-lg bg-card shadow-[var(--shadow-border)]">
+        {hasLiveMap ? (
+          <figure className="overflow-hidden rounded-lg bg-card shadow-[var(--shadow-border)]">
+            <StreetView address={address.address_line} city={address.city} state={address.state} zip={address.zip} />
+            <figcaption className="space-y-1 px-2 py-1.5">
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-xs text-foreground">Live map · 1</span>
+                <Badge variant="muted">map</Badge>
+              </div>
+            </figcaption>
+          </figure>
+        ) : null}
+        {photos.map((p, i) => (
+          <figure key={p.id} data-photo-position={hasLiveMap ? i + 2 : i + 1} className="overflow-hidden rounded-lg bg-card shadow-[var(--shadow-border)]">
             <img src={p.src} alt={p.caption || p.category} className="aspect-[4/3] w-full object-cover" />
             <figcaption className="space-y-1 px-2 py-1.5">
               <div className="flex items-start justify-between gap-2">

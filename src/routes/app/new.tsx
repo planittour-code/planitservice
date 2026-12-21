@@ -50,6 +50,7 @@ import {
   WORK_TYPES,
 } from "@/lib/housefile/quote";
 import { formatLine } from "@/lib/housefile/geocode";
+import { uploadedPhotos } from "@/lib/housefile/live-map-gallery";
 import { namedShopInviteToken } from "@/lib/housefile/invite";
 import {
   addCustomWork,
@@ -315,7 +316,8 @@ function NewQuote() {
     if (!filePhotos.length) return;
     setHousePhotos((cur) => {
       if (cur.length) return cur;
-      return filePhotos.map((ph) => ph.src).filter(Boolean).slice(0, 8);
+      // Saved copies of the address map are skipped: the live map is shown first instead.
+      return uploadedPhotos(filePhotos).map((ph) => ph.src).filter(Boolean).slice(0, 8);
     });
   }, [house.data?.photos]);
 
