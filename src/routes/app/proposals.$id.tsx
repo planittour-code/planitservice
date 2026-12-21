@@ -1,11 +1,14 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { ProposalDoc } from "@/components/proposal-doc";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { WorkOrderPanel } from "@/components/work-order-panel";
 import {
+  acceptProposalVerbal,
   approveProposal,
   createWorkOrder,
   deleteProposal,
@@ -19,6 +22,7 @@ export const Route = createFileRoute("/app/proposals/$id")({ component: Proposal
 
 function ProposalPage() {
   const { id } = Route.useParams();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const q = useQuery({
     queryKey: ["proposal", id],
@@ -71,6 +75,35 @@ function ProposalPage() {
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not open work order"),
   });
+  const [verbalOpen, setVerbalOpen] = useState(false);
+  const [verbalNote, setVerbalNote] = useState("");
+  const verbal = useMutation({
+    mutationFn: () => acceptProposalVerbal({ data: { proposalId: id, note: verbalNote.trim() || null } }),
+    onSuccess: async (result) => {
+      setVerbalOpen(false);
+      toast.success(
+        result.already
+          ? "This estimate was already accepted. Work order is ready."
+          : result.emailed
+            ? "Verbal confirmation recorded. Estimate accepted, work order created, confirmation emailed to the homeowner."
+            : "Verbal confirmation recorded. Estimate accepted and work order created.",
+      );
+      await Promise.all([
+        q.refetch(),
+        queryClient.invalidateQueries({ queryKey: ["work-order", id] }),
+      ]);
+      // Give the work order panel time to render, then jump to the Worker dropdown.
+      window.setTimeout(() => {
+        const el = document.getElementById("work-order");
+        if (!el) return;
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        const picker = el.querySelector<HTMLElement>("select");
+        (picker ?? el).focus({ preventScroll: true });
+      }, 300);
+    },
+    onError: (err) =>
+      toast.error(err instanceof Error ? err.message : "Could not record the verbal confirmation"),
+  });
   if (q.isLoading) return <Skeleton className="h-64 w-full" />;
   if (!q.data) return <p className="text-destructive">Proposal not found.</p>;
   const bundle = q.data;
@@ -118,6 +151,27 @@ function ProposalPage() {
             </span>
           );
         })()}
+        {(() => {
+          const st = bundle.proposal.status;
+          const canVerbal = st !== "accepted" && st !== "completed" && st !== "pending";
+          return canVerbal ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              aria-expanded={verbalOpen}
+              onClick={() => {
+                if (!verbalNote) {
+                  const name = bundle.property.homeowner_name?.trim();
+                  setVerbalNote(name ? `${name} — verbal confirmation by phone` : "Verbal confirmation by phone");
+                }
+                setVerbalOpen((v) => !v);
+              }}
+            >
+              Accept by phone
+            </Button>
+          ) : null;
+        })()}
         <Button asChild variant="ghost" size="sm">
           <Link to="/app/properties/$id" params={{ id: bundle.property.id }}>
             Property Record
@@ -157,6 +211,46 @@ function ProposalPage() {
           {remove.isPending ? "Deleting…" : "Delete estimate"}
         </Button>
       </div>
+      {verbalOpen &&
+      bundle.proposal.status !== "accepted" &&
+      bundle.proposal.status !== "completed" &&
+      bundle.proposal.status !== "pending" ? (
+        <form
+          className="space-y-3 rounded-xl bg-card p-4 shadow-[var(--shadow-border)]"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!verbal.isPending) verbal.mutate();
+          }}
+        >
+          <div>
+            <p className="font-medium">Accept by phone (verbal confirmation)</p>
+            <p className="text-sm text-muted-foreground">
+              Records that the client accepted this estimate verbally, marks it accepted, creates the
+              work order, and logs who recorded it.
+            </p>
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="verbal-note" className="text-sm font-medium">
+              Who confirmed / phone note (optional)
+            </label>
+            <Input
+              id="verbal-note"
+              value={verbalNote}
+              maxLength={500}
+              placeholder="Homeowner name — verbal confirmation by phone"
+              onChange={(e) => setVerbalNote(e.target.value)}
+            />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" size="sm" disabled={verbal.isPending}>
+              {verbal.isPending ? "Accepting…" : "Confirm & Create Work Order"}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setVerbalOpen(false)}>
+              Cancel
+            </Button>
+          </div>
+        </form>
+      ) : null}
       <WorkOrderPanel
         proposalId={bundle.proposal.id}
         proposalStatus={bundle.proposal.status}

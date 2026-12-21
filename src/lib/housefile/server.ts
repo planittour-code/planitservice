@@ -16,6 +16,7 @@ import {
   type WorkOrderPublicStatus as WorkOrderPublicStatusLite,
 } from "./work-orders";
 import { addShopWorker, listShopWorkers, type ShopWorker, type ShopWorkersResult } from "./workers";
+import { acceptProposalVerbalForShop } from "./verbal-accept";
 import {
   addInvoiceNote,
   ensureInvoiceForWorkOrder,
@@ -3386,6 +3387,61 @@ export const acceptProposalPublic = createServerFn({ method: "POST" })
       }
     }
     return { ok: true as const, emailed };
+  });
+
+/**
+ * "Accept by phone": the shop records the client's verbal confirmation.
+ * Same acceptance side effects as acceptProposalPublic (accepted status,
+ * accepted_at, schedule hold, complimentary window, Property Record filing,
+ * work order auto-create, accepted-estimate email to the homeowner), plus an
+ * audit trail naming who recorded the verbal confirmation.
+ */
+export const acceptProposalVerbal = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { proposalId: string; note?: string | null }) => input)
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const { getSessionUser } = await import("@/lib/auth/verify.server");
+    const session = await getSessionUser();
+    const { company } = await requirePaidShop(sql, context.userId, session?.email);
+    const actor = session?.email || company.name;
+    const result = await acceptProposalVerbalForShop(
+      sql,
+      { proposalId: data.proposalId, companyId: company.id, actor, note: data.note ?? null },
+      {
+        fileAcceptedWork: (db, proposal) => writeAcceptedWorkToFiles(db, proposal as Proposal),
+        stampComplimentaryWindow: async (db, propertyId, startedAt) => {
+          const { stampComplimentaryWindow } = await import("./booking");
+          await stampComplimentaryWindow(db, propertyId, startedAt);
+        },
+        sundayOfWeek,
+      },
+    );
+    let emailed = false;
+    if (result.sendAcceptedEmail) {
+      try {
+        const proposal = (await sql<Proposal>`select * from proposals where id = ${data.proposalId}`)[0]!;
+        const property = (await sql<Property>`select * from properties where id = ${proposal.property_id}`)[0]!;
+        const items = await sql<ProposalItem>`
+          select * from proposal_items where proposal_id = ${proposal.id} order by sort_order
+        `;
+        const { deliverAcceptedEstimateEmail } = await import("./mail");
+        await deliverAcceptedEstimateEmail({
+          property,
+          proposal,
+          company,
+          items: items.map((i) =>
+            hydrateItem({ ...i, included: Boolean(i.included), optional: Boolean(i.optional) }),
+          ),
+          salesRep: await salesRepForProposal(sql, proposal),
+          salesReps: await salesRepsForProposal(sql, proposal),
+        });
+        emailed = true;
+      } catch (err) {
+        console.error("[mail] accepted estimate send failed (verbal)", err);
+      }
+    }
+    return { ok: true as const, already: result.already, emailed, workOrderId: result.workOrderId };
   });
 
 export const scheduleSoldEstimate = createServerFn({ method: "POST" })
