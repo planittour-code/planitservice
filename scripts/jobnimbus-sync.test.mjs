@@ -245,7 +245,7 @@ test("contact lookup falls back to address, then creates the contact if missing"
     state_text: "GA",
     zip: "30067",
     record_type_name: "Customer",
-    source_name: "PlanitService",
+    source_name: "Gutters Plus Website",
     location: { id: 1 },
     email: HO.email,
     mobile_phone: HO.phone,

@@ -148,7 +148,7 @@ export function buildJobNimbusContactPayload(p: JobNimbusProperty): Record<strin
     state_text: clean(p.state),
     zip: clean(p.zip),
     record_type_name: "Customer",
-    source_name: "PlanitService",
+    source_name: "Gutters Plus Website",
     location: { id: 1 },
   };
   const email = clean(p.homeowner_email);
