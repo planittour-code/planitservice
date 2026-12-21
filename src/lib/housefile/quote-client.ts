@@ -14,9 +14,11 @@ export type ShopPeople = {
 };
 
 export type QuoteClientRecord = {
-  /** Shop property id when the record is one of the shop's houses; null for bookings. */
+  /** Shop property id when the record is one of the shop's houses; null for bookings and JobNimbus. */
   propertyId: string | null;
-  source: "property" | "booking";
+  source: "property" | "booking" | "jobnimbus";
+  /** JobNimbus contact id when the record came from JobNimbus. */
+  jobnimbusId?: string | null;
   addressLine: string;
   city: string;
   state: string;
@@ -349,4 +351,191 @@ export function clientForExistingHouse(
   const email = isPlaceholderClientEmail(typedEmail) ? saved.email : typedEmail.toLowerCase();
   const replaceStored = Boolean(name || email) && (name !== saved.name || email !== lower(saved.email) || isShopPerson(stored, shop) || isPlaceholderClientEmail(stored.email));
   return { name, email, replaceStored: replaceStored && Boolean(email || name) };
+}
+
+// ---------------------------------------------------------------------------
+// JobNimbus contacts (Gutters Plus / Painting Plus only).
+
+export const JOBNIMBUS_CONTACTS_URL = "https://app.jobnimbus.com/api1/contacts";
+export const JOBNIMBUS_LOOKUP_TIMEOUT_MS = 2500;
+
+export type JobNimbusContact = {
+  jnid?: string | null;
+  display_name?: string | null;
+  first_name?: string | null;
+  last_name?: string | null;
+  email?: string | null;
+  mobile_phone?: string | null;
+  home_phone?: string | null;
+  work_phone?: string | null;
+  address_line1?: string | null;
+  city?: string | null;
+  state_text?: string | null;
+  zip?: string | null;
+  is_active?: boolean | null;
+};
+
+type FetchLike = (url: string, init?: { headers?: Record<string, string>; signal?: AbortSignal }) => Promise<{
+  ok: boolean;
+  status: number;
+  json: () => Promise<unknown>;
+}>;
+
+function wildcardTerm(value: string) {
+  return value.toLowerCase().replace(/[*?\\]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * JobNimbus v1 contacts filter (verified live): `wildcard` is case-insensitive
+ * substring matching on display_name, first_name, last_name, email, the phone
+ * fields and address_line1. Clauses are OR-ed with `should`.
+ */
+export function jobNimbusContactFilter(query: QuoteClientQuery): Record<string, unknown> | null {
+  const should: Record<string, unknown>[] = [];
+  const name = wildcardTerm(query.name ?? "");
+  if (name.length >= 2) {
+    // Nested `must` inside `should` makes JobNimbus return 500, so match the whole text.
+    should.push({ wildcard: { display_name: `*${name}*` } });
+    should.push({ wildcard: { last_name: `*${name}*` } });
+    should.push({ wildcard: { first_name: `*${name}*` } });
+  }
+  const email = wildcardTerm(query.email ?? "");
+  if (email.length >= 2) should.push({ wildcard: { email: `*${email}*` } });
+  const phone = digits(query.phone);
+  if (phone.length >= 3) {
+    for (const field of ["mobile_phone", "home_phone", "work_phone"]) {
+      should.push({ wildcard: { [field]: `*${phone}*` } });
+    }
+  }
+  const address = wildcardTerm(query.address ?? "");
+  if (address.length >= 2) {
+    should.push({ wildcard: { address_line1: `*${address}*` } });
+    // The street box also finds a house by its client name.
+    should.push({ wildcard: { display_name: `*${address}*` } });
+  }
+  if (!should.length) return null;
+  return { should, minimum_should_match: 1 };
+}
+
+export function jobNimbusContactToRecord(c: JobNimbusContact, shop: ShopPeople): QuoteClientRecord | null {
+  if (c.is_active === false) return null;
+  const fullName = [c.first_name, c.last_name].map((v) => (v ?? "").trim()).filter(Boolean).join(" ");
+  const rawName = (c.display_name ?? "").trim() || fullName;
+  const client = clientFromRecord({ name: rawName, email: c.email }, shop);
+  // A contact that is the shop itself is dropped entirely.
+  if (isShopPerson({ name: rawName, email: c.email }, shop)) return null;
+  const phone = [c.mobile_phone, c.home_phone, c.work_phone].map((v) => (v ?? "").trim()).find(Boolean) ?? "";
+  const rec: QuoteClientRecord = {
+    propertyId: null,
+    source: "jobnimbus",
+    jobnimbusId: (c.jnid ?? "").trim() || null,
+    addressLine: clean(c.address_line1),
+    city: clean(c.city),
+    state: clean(c.state_text),
+    zip: clean(c.zip),
+    name: client.name,
+    email: client.email,
+    phone,
+  };
+  if (!rec.name && !rec.email && !rec.phone && !rec.addressLine) return null;
+  return rec;
+}
+
+/** Read-only JobNimbus contact search. Throws on HTTP errors; callers fall back. */
+export async function searchJobNimbusContacts(
+  apiKey: string,
+  query: QuoteClientQuery,
+  shop: ShopPeople,
+  opts: { fetchImpl?: FetchLike; timeoutMs?: number; size?: number } = {},
+): Promise<QuoteClientRecord[]> {
+  const filter = jobNimbusContactFilter(query);
+  if (!filter) return [];
+  const impl: FetchLike = opts.fetchImpl ?? ((url, init) => fetch(url, init));
+  const params = new URLSearchParams({ size: String(opts.size ?? 25), filter: JSON.stringify(filter) });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? JOBNIMBUS_LOOKUP_TIMEOUT_MS);
+  try {
+    const res = await impl(`${JOBNIMBUS_CONTACTS_URL}?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`JobNimbus contacts returned ${res.status}`);
+    const data = (await res.json()) as { results?: JobNimbusContact[] } | null;
+    const results = Array.isArray(data?.results) ? data!.results! : [];
+    return results
+      .map((c) => jobNimbusContactToRecord(c, shop))
+      .filter((r): r is QuoteClientRecord => Boolean(r));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function sameClient(a: QuoteClientRecord, b: QuoteClientRecord) {
+  const ae = lower(a.email);
+  const be = lower(b.email);
+  if (ae && be && ae === be) return true;
+  const aa = normalizeStreetKey(a.addressLine);
+  const ba = normalizeStreetKey(b.addressLine);
+  if (aa && ba && (aa === ba || streetsMatch(a.addressLine, b.addressLine))) {
+    const an = lower(a.name);
+    const bn = lower(b.name);
+    if (!an || !bn || an === bn) return true;
+  }
+  return false;
+}
+
+/**
+ * PlanitService records first (so existing Property Records stay linked), then
+ * JobNimbus contacts that are not already covered by a PlanitService record.
+ */
+export function mergeClientRecords(
+  local: QuoteClientRecord[],
+  remote: QuoteClientRecord[],
+): QuoteClientRecord[] {
+  const out = [...local];
+  for (const rec of remote) {
+    const dup = out.find((existing) => sameClient(existing, rec));
+    if (dup) {
+      // Borrow contact details the saved record is missing.
+      if (!dup.phone && rec.phone) dup.phone = rec.phone;
+      if (!dup.email && rec.email) dup.email = rec.email;
+      if (!dup.name && rec.name) dup.name = rec.name;
+      continue;
+    }
+    out.push(rec);
+  }
+  return out;
+}
+
+/**
+ * Full Start a Quote lookup: PlanitService DB and (when allowed) JobNimbus in
+ * parallel. JobNimbus errors or timeouts never fail the lookup.
+ */
+export async function lookupQuoteClientMatches(opts: {
+  sql: QuoteSql;
+  companyId: string;
+  shop: ShopPeople;
+  query: QuoteClientQuery;
+  jobNimbus: { enabled: boolean; apiKey?: string | null; fetchImpl?: FetchLike; timeoutMs?: number };
+  limit?: number;
+}): Promise<QuoteClientRecord[]> {
+  const localPromise = loadShopClientRecords(opts.sql, opts.companyId, opts.shop);
+  const key = (opts.jobNimbus.apiKey ?? "").trim();
+  const timeoutMs = opts.jobNimbus.timeoutMs ?? JOBNIMBUS_LOOKUP_TIMEOUT_MS;
+  const remotePromise: Promise<QuoteClientRecord[]> =
+    opts.jobNimbus.enabled && key
+      ? Promise.race([
+          searchJobNimbusContacts(key, opts.query, opts.shop, {
+            fetchImpl: opts.jobNimbus.fetchImpl,
+            timeoutMs,
+          }),
+          // Hard cap even if the fetch implementation ignores the abort signal.
+          new Promise<QuoteClientRecord[]>((resolve) => {
+            const t = setTimeout(() => resolve([]), timeoutMs + 100);
+            (t as unknown as { unref?: () => void }).unref?.();
+          }),
+        ]).catch(() => [])
+      : Promise.resolve([]);
+  const [local, remote] = await Promise.all([localPromise, remotePromise]);
+  return searchShopClientRecords(mergeClientRecords(local, remote), opts.query, opts.limit ?? 8);
 }

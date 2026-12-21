@@ -107,7 +107,8 @@ test("lookup endpoint is shop-scoped and authenticated", async () => {
   const body = src.slice(start, src.indexOf("export const getQuoteHouse", start));
   assert.match(body, /authMiddleware/);
   assert.match(body, /companyFor\(sql, context\.userId, session\?\.email\)/);
-  assert.match(body, /loadShopClientRecords\(sql, company\.id, shop\)/);
+  assert.match(body, /lookupQuoteClientMatches\(/);
+  assert.match(body, /companyId: company\.id/);
   const helper = await readFile(join(root, "src/lib/housefile/quote-client.ts"), "utf8");
   const queries = helper.match(/from (properties|shop_bookings)[\s\S]*?(order by|$)/g) ?? [];
   assert.ok(queries.length >= 2);
@@ -222,4 +223,159 @@ test("existing house keeps a real client, replaces the shop's own client with th
     shop,
   );
   assert.equal(stillShop.replaceStored, false);
+});
+
+test("Start a Quote asks for the client first: row 1 Homeowner/Email/Phone, row 2 Street, row 3 City/State/ZIP", async () => {
+  const src = await readFile(join(root, "src/routes/app/new.tsx"), "utf8");
+  const stepStart = src.indexOf("{shownStep === 1 && (");
+  const stepEnd = src.indexOf("Next — photos and measurements", stepStart);
+  assert.ok(stepStart >= 0 && stepEnd > stepStart);
+  const step = src.slice(stepStart, stepEnd);
+  const at = (needle) => {
+    const i = step.indexOf(needle);
+    assert.ok(i >= 0, `missing ${needle}`);
+    return i;
+  };
+  const name = at('<Field label="Homeowner"');
+  const email = at('label="Email"');
+  const phone = at('<Field label="Phone"');
+  const clientList = at("<ClientMatchList matches={clientMatches}");
+  const street = at('<Label htmlFor="street">');
+  const streetList = at("matches={streetMatches}");
+  const city = at('<Field label="City"');
+  const state = at('<Field label="State"');
+  const zip = at('<Field label="ZIP"');
+  assert.ok(name < email && email < phone, "Homeowner, Email, Phone in that order");
+  assert.ok(phone < clientList && clientList < street, "client dropdown sits right below row 1");
+  assert.ok(street < streetList && streetList < city, "street dropdown sits below row 2");
+  assert.ok(city < state && state < zip, "City, State, ZIP in row 3");
+  assert.match(step, /sm:grid-cols-3/);
+  assert.match(src, /rec\.source === "jobnimbus" \? "JobNimbus" : "Saved"/);
+});
+
+const GP = "3782fad3-6814-41b2-a43f-3f92290e1264";
+
+function fakeJobNimbus(contacts, opts = {}) {
+  const calls = [];
+  const impl = async (url, init) => {
+    calls.push({ url, init });
+    if (opts.hang) return new Promise(() => {});
+    if (opts.status && opts.status !== 200) return { ok: false, status: opts.status, json: async () => ({}) };
+    return { ok: true, status: 200, json: async () => ({ count: contacts.length, results: contacts }) };
+  };
+  return { impl, calls };
+}
+
+const JN_CONTACTS = [
+  { jnid: "jn_kristi", display_name: "Kristi Howell", email: "kristi@example.com", home_phone: "6782329072", address_line1: "4600 Chartley Way", city: "Marietta", state_text: "GA", zip: "30068", is_active: true },
+  { jnid: "jn_steve", display_name: "Steve Howell", email: "stevehowell@bellsouth.net", mobile_phone: "7704034550", address_line1: "3820 Courtyard Dr SE", city: "Marietta", state_text: "GA", zip: "30068", is_active: true },
+  { jnid: "jn_owner", display_name: "Albin Blomkvest", email: "albin@guttersplus.com", address_line1: "129 Powers Ferry Rd", is_active: true },
+  { jnid: "jn_inactive", display_name: "Old Howell", email: "old@example.com", is_active: false },
+];
+
+test("JobNimbus filter uses case-insensitive wildcard clauses across name, email, phone and address", () => {
+  const f = qc.jobNimbusContactFilter({ name: "Howell" });
+  assert.ok(f && Array.isArray(f.should));
+  assert.ok(f.should.some((c) => c.wildcard?.display_name === "*howell*"));
+  const p = qc.jobNimbusContactFilter({ phone: "(678) 232-9072" });
+  assert.deepEqual(
+    p.should.map((c) => Object.keys(c.wildcard)[0]).sort(),
+    ["home_phone", "mobile_phone", "work_phone"],
+  );
+  assert.equal(qc.jobNimbusContactFilter({ name: "a" }), null);
+  assert.ok(!JSON.stringify(qc.jobNimbusContactFilter({ name: "ho*well" })).includes("ho*well"));
+});
+
+test("JobNimbus contacts map to records and drop the shop's own people and inactive contacts", () => {
+  const shop = { emails: ["albin@guttersplus.com"], names: ["albin blomkvest"] };
+  const kristi = qc.jobNimbusContactToRecord(JN_CONTACTS[0], shop);
+  assert.equal(kristi.source, "jobnimbus");
+  assert.equal(kristi.propertyId, null);
+  assert.equal(kristi.phone, "6782329072");
+  assert.equal(kristi.addressLine, "4600 Chartley Way");
+  assert.equal(qc.jobNimbusContactToRecord(JN_CONTACTS[2], shop), null);
+  assert.equal(qc.jobNimbusContactToRecord(JN_CONTACTS[3], shop), null);
+});
+
+test("merge keeps PlanitService records first and appends only new JobNimbus contacts", async () => {
+  const pg = await freshDb();
+  await seed(pg);
+  const { shop, records } = await shopRecords(pg);
+  const remote = JN_CONTACTS.map((c) => qc.jobNimbusContactToRecord(c, shop)).filter(Boolean);
+  const merged = qc.mergeClientRecords(records, remote);
+  const steve = merged.filter((r) => r.email === "stevehowell@bellsouth.net");
+  assert.equal(steve.length, 1, "Steve is not duplicated");
+  assert.equal(steve[0].propertyId, "p_steve", "the Property Record stays linked");
+  assert.equal(steve[0].phone, "770-555-0101");
+  const kristi = merged.find((r) => r.email === "kristi@example.com");
+  assert.equal(kristi?.source, "jobnimbus");
+  assert.ok(merged.findIndex((r) => r.source === "property") < merged.findIndex((r) => r.source === "jobnimbus"));
+  await pg.close();
+});
+
+test("lookup calls JobNimbus only for Gutters Plus / Painting Plus with a key, and falls back on error or timeout", async () => {
+  const jn = await import(join(root, "src/lib/housefile/jobnimbus.ts"));
+  assert.equal(jn.isJobNimbusEnabledCompany(GP), true);
+  assert.equal(jn.isJobNimbusEnabledCompany(OTHER), false);
+  const pg = await freshDb();
+  await seed(pg);
+  const sql = tag(pg);
+  const { shop } = await shopRecords(pg);
+
+  // Other shops never call JobNimbus.
+  let other = fakeJobNimbus(JN_CONTACTS);
+  let matches = await qc.lookupQuoteClientMatches({
+    sql, companyId: SHOP, shop, query: { name: "howell" },
+    jobNimbus: { enabled: jn.isJobNimbusEnabledCompany(OTHER), apiKey: "k", fetchImpl: other.impl },
+  });
+  assert.equal(other.calls.length, 0);
+  assert.ok(matches.every((m) => m.source !== "jobnimbus"));
+
+  // No key: no call.
+  other = fakeJobNimbus(JN_CONTACTS);
+  await qc.lookupQuoteClientMatches({
+    sql, companyId: SHOP, shop, query: { name: "howell" },
+    jobNimbus: { enabled: true, apiKey: "", fetchImpl: other.impl },
+  });
+  assert.equal(other.calls.length, 0);
+
+  // Enabled: JobNimbus matches are merged, owner excluded, request authorized.
+  const ok = fakeJobNimbus(JN_CONTACTS);
+  matches = await qc.lookupQuoteClientMatches({
+    sql, companyId: SHOP, shop, query: { name: "howell" },
+    jobNimbus: { enabled: true, apiKey: "secret-key", fetchImpl: ok.impl },
+  });
+  assert.equal(ok.calls.length, 1);
+  assert.match(ok.calls[0].url, /^https:\/\/app\.jobnimbus\.com\/api1\/contacts\?/);
+  assert.equal(ok.calls[0].init.headers.Authorization, "Bearer secret-key");
+  assert.ok(matches.some((m) => m.source === "jobnimbus" && m.name === "Kristi Howell"));
+  assert.ok(!matches.some((m) => m.email === "albin@guttersplus.com" || m.name === "Albin Blomkvest"));
+  assert.equal(matches.filter((m) => m.email === "stevehowell@bellsouth.net").length, 1);
+
+  // Error: DB matches still returned.
+  const bad = fakeJobNimbus([], { status: 500 });
+  matches = await qc.lookupQuoteClientMatches({
+    sql, companyId: SHOP, shop, query: { name: "steve" },
+    jobNimbus: { enabled: true, apiKey: "k", fetchImpl: bad.impl },
+  });
+  assert.equal(matches[0]?.propertyId, "p_steve");
+
+  // Timeout: DB matches still returned quickly.
+  const hung = fakeJobNimbus([], { hang: true });
+  const t0 = Date.now();
+  matches = await qc.lookupQuoteClientMatches({
+    sql, companyId: SHOP, shop, query: { name: "steve" },
+    jobNimbus: { enabled: true, apiKey: "k", fetchImpl: hung.impl, timeoutMs: 200 },
+  });
+  assert.ok(Date.now() - t0 < 2000, "timeout falls back promptly");
+  assert.equal(matches[0]?.propertyId, "p_steve");
+  await pg.close();
+});
+
+test("lookup endpoint gates JobNimbus with the Gutters Plus company check and the server key", async () => {
+  const src = await readFile(join(root, "src/lib/housefile/server.ts"), "utf8");
+  const start = src.indexOf("export const lookupQuoteClients");
+  const body = src.slice(start, src.indexOf("export const getQuoteHouse", start));
+  assert.match(body, /enabled: isJobNimbusEnabledCompany\(company\.id\)/);
+  assert.match(body, /apiKey: process\.env\.JOBNIMBUS_API_KEY/);
 });
