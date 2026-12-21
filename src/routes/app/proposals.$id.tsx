@@ -241,6 +241,13 @@ function ProposalPage() {
               onChange={(e) => setVerbalNote(e.target.value)}
             />
           </div>
+          {verbal.isError ? (
+            <p role="alert" className="text-sm font-medium text-destructive">
+              {verbal.error instanceof Error && verbal.error.message
+                ? verbal.error.message
+                : "Could not record the verbal confirmation. Please try again."}
+            </p>
+          ) : null}
           <div className="flex flex-wrap gap-2">
             <Button type="submit" size="sm" disabled={verbal.isPending}>
               {verbal.isPending ? "Accepting…" : "Confirm & Create Work Order"}
