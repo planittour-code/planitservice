@@ -175,13 +175,16 @@ export function buildJobNimbusContactPayload(p: JobNimbusProperty): Record<strin
 }
 
 export type JobNimbusItem = {
+  /** Catalog product id; required by JobNimbus v2 work orders. */
+  jnid?: string;
   name: string;
   description: string;
   quantity: number;
   price: number;
+  cost?: number;
   amount: number;
-  uom: "Items";
-  item_type: "material";
+  uom: string;
+  item_type: string;
   color?: string;
   sku?: string;
 };
@@ -243,6 +246,8 @@ export function buildJobNimbusWorkOrderPayload(input: {
   property: JobNimbusProperty;
   contactJnid: string;
   type: JobNimbusWorkOrderType;
+  /** Active JobNimbus catalog products. When given, line items are tied to catalog products. */
+  products?: readonly JobNimbusProduct[];
 }): Record<string, unknown> {
   const info = JOBNIMBUS_TYPE_INFO[input.type];
   const wo = input.workOrder;
@@ -257,7 +262,11 @@ export function buildJobNimbusWorkOrderPayload(input: {
       proposalTitle: input.proposalTitle,
       property: input.property,
     }),
-    items: mapJobNimbusItems(input.items, wo.show_prices !== false),
+    items: (() => {
+      const mapped = mapJobNimbusItems(input.items, wo.show_prices !== false);
+      const products = input.products;
+      return products && products.length > 0 ? mapped.map((it) => applyCatalogProduct(it, products)) : mapped;
+    })(),
   };
   const start = isoDateDay(wo.start_date);
   const end = isoDateDay(wo.end_date);
@@ -276,6 +285,156 @@ export function buildJobNimbusWorkOrderPayload(input: {
     }
   }
   return payload;
+}
+
+// ---------------------------------------------------------------------------
+// JobNimbus product catalog
+//
+// JobNimbus v2 work orders reject line items that are not tied to a product in
+// the account's catalog ("Custom line item is not supported"). Each line must
+// carry the jnid (and catalog name) of an active product.
+
+export type JobNimbusProduct = {
+  jnid: string;
+  name: string;
+  item_type?: string | null;
+  uom?: string | null;
+  is_active?: boolean | null;
+};
+
+const PRODUCT_PAGE_SIZE = 100;
+const PRODUCT_MAX_PAGES = 10;
+const PRODUCT_CACHE_TTL_MS = 5 * 60 * 1000;
+const productCache = new Map<string, { at: number; products: JobNimbusProduct[] }>();
+
+/** Non-secret fingerprint of the API key, used only as a cache key. */
+function keyFingerprint(apiKey: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < apiKey.length; i += 1) {
+    h ^= apiKey.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16) + ":" + apiKey.length;
+}
+
+/**
+ * List active products from the JobNimbus catalog (paginated, up to 1000).
+ * Cached in memory for 5 minutes, but only for the default fetch so tests with
+ * a mock fetch never share cached catalogs.
+ */
+export async function listJobNimbusProducts(apiKey: string, fetchImpl?: FetchLike): Promise<JobNimbusProduct[]> {
+  const useCache = fetchImpl === undefined;
+  const impl: FetchLike = fetchImpl ?? ((url, init) => fetch(url, init));
+  const cacheKey = keyFingerprint(apiKey);
+  if (useCache) {
+    const hit = productCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < PRODUCT_CACHE_TTL_MS) return hit.products;
+  }
+  const products: JobNimbusProduct[] = [];
+  for (let page = 0; page < PRODUCT_MAX_PAGES; page += 1) {
+    const data = await jnRequest(
+      impl,
+      apiKey,
+      "GET",
+      "/v2/products?size=" + PRODUCT_PAGE_SIZE + "&from=" + page * PRODUCT_PAGE_SIZE,
+    );
+    const results = resultsOf(data);
+    for (const r of results) {
+      const jnid = str(r.jnid);
+      if (!jnid || r.is_active === false) continue;
+      products.push({
+        jnid,
+        name: str(r.name) ?? "",
+        item_type: str(r.item_type),
+        uom: str(r.uom),
+        is_active: typeof r.is_active === "boolean" ? r.is_active : null,
+      });
+    }
+    if (results.length < PRODUCT_PAGE_SIZE) break;
+  }
+  if (useCache) productCache.set(cacheKey, { at: Date.now(), products });
+  return products;
+}
+
+const MATCH_STOP_WORDS = new Set(["and", "the", "for", "of", "with", "to", "a", "in", "on"]);
+const MATCH_ACTION_WORDS = new Set(["clean", "repair", "install", "paint", "replace", "replac", "remove", "remov"]);
+
+function stemWord(word: string): string {
+  if (word.length <= 4) return word;
+  for (const suffix of ["ing", "ed", "es", "s"]) {
+    if (word.endsWith(suffix) && word.length - suffix.length >= 3) return word.slice(0, -suffix.length);
+  }
+  return word;
+}
+
+/** Lowercase, strip punctuation, drop stop words, and stem. */
+export function jobNimbusMatchTokens(name: string | null | undefined): string[] {
+  return (name ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, " ")
+    .split(/\s+/)
+    .filter((w) => w && !MATCH_STOP_WORDS.has(w))
+    .map(stemWord);
+}
+
+const FALLBACK_PRODUCT_NAMES = ["additional work", "general", "service", "misc", "other"];
+
+/**
+ * Find the catalog product that best fits a PlanitService line item name.
+ *  1. exact (case-insensitive, trimmed) name match;
+ *  2. best stemmed token overlap (count, then coverage of the product name,
+ *     with a small bonus when an action word such as clean/repair matches);
+ *  3. a general product ("additional work", "general", ...), else the first.
+ */
+export function matchJobNimbusProduct(itemName: string, products: readonly JobNimbusProduct[]): JobNimbusProduct | null {
+  const active = products.filter((p) => p && str(p.jnid) && p.is_active !== false);
+  if (active.length === 0) return null;
+  const wanted = clean(itemName).toLowerCase();
+  const exact = active.find((p) => clean(p.name).toLowerCase() === wanted);
+  if (exact) return exact;
+
+  const itemTokens = new Set(jobNimbusMatchTokens(itemName));
+  let best: JobNimbusProduct | null = null;
+  let bestScore = -Infinity;
+  for (const p of active) {
+    const productTokens = new Set(jobNimbusMatchTokens(p.name));
+    if (productTokens.size === 0) continue;
+    const shared = [...productTokens].filter((t) => itemTokens.has(t));
+    if (shared.length === 0) continue;
+    const coverage = shared.length / productTokens.size;
+    const actionBonus = shared.some((t) => MATCH_ACTION_WORDS.has(t)) ? 0.25 : 0;
+    const score = shared.length * 10 + coverage + actionBonus;
+    if (score > bestScore) {
+      bestScore = score;
+      best = p;
+    }
+  }
+  if (best) return best;
+
+  for (const name of FALLBACK_PRODUCT_NAMES) {
+    const hit = active.find((p) => clean(p.name).toLowerCase() === name);
+    if (hit) return hit;
+  }
+  return active[0] ?? null;
+}
+
+/** Tie a mapped line item to a catalog product so JobNimbus accepts it. */
+function applyCatalogProduct(item: JobNimbusItem, products: readonly JobNimbusProduct[]): JobNimbusItem {
+  const matched = matchJobNimbusProduct(item.name, products);
+  if (!matched) return item;
+  const title = clean(item.name);
+  const out: JobNimbusItem = {
+    ...item,
+    jnid: matched.jnid,
+    name: clean(matched.name) || title,
+    item_type: clean(matched.item_type) || "material",
+    uom: clean(matched.uom) || "Items",
+    cost: 0,
+  };
+  if (clean(matched.name).toLowerCase() !== title.toLowerCase() && !item.description.startsWith(title)) {
+    out.description = title + (item.description ? "\n" + item.description : "");
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -581,6 +740,8 @@ export async function syncWorkOrderToJobNimbus(
   } else {
     contactId = await findContact(fetchImpl, apiKey, property);
     if (!contactId) contactId = await createContact(fetchImpl, apiKey, property);
+    // JobNimbus rejects line items that are not tied to a catalog product.
+    const products = await listJobNimbusProducts(apiKey, opts.fetchImpl);
     const payload = buildJobNimbusWorkOrderPayload({
       workOrder: normalized,
       items,
@@ -588,6 +749,7 @@ export async function syncWorkOrderToJobNimbus(
       property,
       contactJnid: contactId,
       type,
+      products,
     });
     const data = await jnRequest(fetchImpl, apiKey, "POST", "/v2/workorders", payload);
     const obj = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
