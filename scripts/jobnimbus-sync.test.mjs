@@ -341,9 +341,11 @@ test("payload: items respect show_prices, dates, notes, and workflow type", asyn
   assert.deepEqual(p1.location, { id: 1 });
   assert.equal(p1.record_type, 10);
   assert.equal(p1.status, 40);
-  assert.equal(p1.all_day, true);
-  assert.equal(p1.all_day_start_date, "12/27/2026");
-  assert.equal(p1.all_day_end_date, "12/28/2026");
+  assert.equal(p1.type, "workorder");
+  assert.equal(p1.all_day, false);
+  assert.equal(p1.all_day_start_date, undefined);
+  assert.equal(p1.all_day_end_date, undefined);
+  assert.ok(!("all_day_start_date" in p1) && !("all_day_end_date" in p1));
   // Midnight America/New_York (EST, UTC-5) on 12/27/2026 = 05:00 UTC.
   assert.equal(p1.date_start, Date.UTC(2026, 11, 27, 5) / 1000);
   assert.equal(p1.date_end, Date.UTC(2026, 11, 28, 5) / 1000);
@@ -359,6 +361,7 @@ test("payload: items respect show_prices, dates, notes, and workflow type", asyn
     item_type: "material",
     color: "White",
     sku: "GC-3",
+    photos: [],
   });
   assert.equal(p1.items[1].amount, 0);
   assert.match(p1.internal_note, new RegExp(`PlanitService WO-${String(shown.number).padStart(4, "0")}`));
@@ -463,9 +466,11 @@ test("regression: Postgres Date objects for start_date/end_date serialize to val
   const created = mock.posts("/api1/v2/workorders");
   assert.equal(created.length, 1);
   const body = created[0].body;
-  assert.equal(body.all_day, true);
-  assert.equal(body.all_day_start_date, "12/22/2026");
-  assert.equal(body.all_day_end_date, "12/22/2026");
+  assert.equal(body.type, "workorder");
+  assert.equal(body.all_day, false);
+  assert.equal(body.all_day_start_date, undefined);
+  assert.equal(body.all_day_end_date, undefined);
+  assert.ok(!("all_day_start_date" in body) && !("all_day_end_date" in body));
   assert.ok(Number.isFinite(body.date_start), `date_start finite, got ${body.date_start}`);
   assert.ok(Number.isFinite(body.date_end), `date_end finite, got ${body.date_end}`);
   assert.equal(body.date_start, Date.UTC(2026, 11, 22, 5) / 1000);
@@ -484,8 +489,12 @@ test("payload builder accepts Date objects and drops malformed date strings", ()
     ...base,
     workOrder: { id: "w1", number: 1, assignee_email: null, start_date: new Date("2026-12-22T00:00:00.000Z"), end_date: new Date("2026-12-23T00:00:00.000Z"), notes: null, show_prices: true },
   });
-  assert.equal(p.all_day_start_date, "12/22/2026");
-  assert.equal(p.all_day_end_date, "12/23/2026");
+  assert.equal(p.type, "workorder");
+  assert.equal(p.all_day, false);
+  assert.equal(p.date_start, Date.UTC(2026, 11, 22, 5) / 1000);
+  assert.equal(p.date_end, Date.UTC(2026, 11, 23, 5) / 1000);
+  assert.equal(p.all_day_start_date, undefined);
+  assert.equal(p.all_day_end_date, undefined);
   const bad = jn.buildJobNimbusWorkOrderPayload({
     ...base,
     workOrder: { id: "w1", number: 1, assignee_email: null, start_date: "Tue Dec 22", end_date: null, notes: null, show_prices: true },

@@ -187,6 +187,7 @@ export type JobNimbusItem = {
   item_type: string;
   color?: string;
   sku?: string;
+  photos: unknown[];
 };
 
 function round2(n: number): number {
@@ -212,6 +213,7 @@ export function mapJobNimbusItems(
       amount: showPrices ? round2(qty * unit) : 0,
       uom: "Items",
       item_type: "material",
+      photos: [],
     };
     if (clean(i.color)) out.color = clean(i.color);
     if (clean(i.sku)) out.sku = clean(i.sku);
@@ -252,6 +254,7 @@ export function buildJobNimbusWorkOrderPayload(input: {
   const info = JOBNIMBUS_TYPE_INFO[input.type];
   const wo = input.workOrder;
   const payload: Record<string, unknown> = {
+    type: "workorder",
     related: [{ id: input.contactJnid }],
     location: { id: 1 },
     external_id: wo.id,
@@ -270,18 +273,17 @@ export function buildJobNimbusWorkOrderPayload(input: {
   };
   const start = isoDateDay(wo.start_date);
   const end = isoDateDay(wo.end_date);
+  // JobNimbus POST /api1/v2/workorders rejects "all_day_start_date" strings
+  // (400 "Invalid all_day_start_date"). Schedule with numeric Unix timestamps
+  // date_start / date_end and all_day: false, like the v2 docs (Example 1) and
+  // live work orders; never send all_day_start_date / all_day_end_date.
   if (start || end) {
-    payload.all_day = true;
-    if (start) {
-      payload.date_start = easternMidnightUnix(start);
-      payload.all_day_start_date = toJobNimbusDay(start);
-    }
-    const endDay = end ?? null;
-    if (endDay) {
-      payload.date_end = easternMidnightUnix(endDay);
-      payload.all_day_end_date = toJobNimbusDay(endDay);
+    payload.all_day = false;
+    if (start) payload.date_start = easternMidnightUnix(start);
+    if (end) {
+      payload.date_end = easternMidnightUnix(end);
     } else if (start) {
-      payload.all_day_end_date = toJobNimbusDay(start);
+      payload.date_end = 0;
     }
   }
   return payload;
