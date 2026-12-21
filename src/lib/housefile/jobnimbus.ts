@@ -1,0 +1,602 @@
+/**
+ * JobNimbus work-order sync for Gutters Plus / Painting Plus ONLY (Part 2).
+ *
+ * Pure helpers (gating, work-order type mapping, payload building) plus the
+ * server-side sync flow. The JobNimbus API key is only ever read on the server
+ * (syncWorkOrderToJobNimbus reads process.env.JOBNIMBUS_API_KEY) and is never
+ * returned to the client.
+ *
+ * Keep this module free of "@/..." imports so tests can load it with plain Node.
+ */
+import type { Sql } from "../db";
+import { workOrderNumberLabel, type WorkOrderItem } from "./work-orders";
+
+/**
+ * The single PlanitService company record that covers both Gutters Plus
+ * (slug gutters-plus) and Painting Plus (alias painting-plus).
+ */
+export const JOBNIMBUS_COMPANY_ID = "3782fad3-6814-41b2-a43f-3f92290e1264";
+
+export const JOBNIMBUS_API_BASE = "https://app.jobnimbus.com/api1";
+
+export const JOBNIMBUS_NOT_CONFIGURED =
+  "JobNimbus API key is not configured on this server (add JOBNIMBUS_API_KEY in Netlify environment variables).";
+
+export const JOBNIMBUS_NOT_ENABLED = "JobNimbus sync is only available for Gutters Plus / Painting Plus.";
+
+export const JOBNIMBUS_NOT_READY =
+  "JobNimbus sync is not available yet (database update 0065 pending). Try again after the next production deploy.";
+
+/** Strict gate: only the Gutters Plus / Painting Plus company. */
+export function isJobNimbusEnabledCompany(companyId: string | null | undefined): boolean {
+  return typeof companyId === "string" && companyId === JOBNIMBUS_COMPANY_ID;
+}
+
+// ---------------------------------------------------------------------------
+// Work-order types (JobNimbus "workorder" workflows, read from the account).
+
+export const JOBNIMBUS_WORK_ORDER_TYPES = [
+  "gutter_cleaning",
+  "gutter_install",
+  "gutter_carpentry",
+  "inspection",
+] as const;
+export type JobNimbusWorkOrderType = (typeof JOBNIMBUS_WORK_ORDER_TYPES)[number];
+
+export type JobNimbusWorkOrderTypeInfo = {
+  key: JobNimbusWorkOrderType;
+  label: string;
+  record_type: number;
+  /** The "Draft" status of that workflow. */
+  status: number;
+};
+
+export const JOBNIMBUS_TYPE_INFO: Record<JobNimbusWorkOrderType, JobNimbusWorkOrderTypeInfo> = {
+  gutter_cleaning: { key: "gutter_cleaning", label: "Gutter Cleaning", record_type: 10, status: 40 },
+  gutter_install: { key: "gutter_install", label: "Gutter Install", record_type: 11, status: 44 },
+  gutter_carpentry: { key: "gutter_carpentry", label: "Gutter and Carpentry", record_type: 20, status: 59 },
+  inspection: { key: "inspection", label: "Inspection", record_type: 19, status: 58 },
+};
+
+export function isJobNimbusWorkOrderType(value: unknown): value is JobNimbusWorkOrderType {
+  return typeof value === "string" && (JOBNIMBUS_WORK_ORDER_TYPES as readonly string[]).includes(value);
+}
+
+/**
+ * Pick the JobNimbus work-order type from the proposal title and line names.
+ * Install wins over carpentry/painting, which wins over inspection; otherwise
+ * Gutter Cleaning.
+ */
+export function defaultJobNimbusWorkOrderType(
+  proposalTitle: string | null | undefined,
+  itemNames: readonly (string | null | undefined)[] = [],
+): JobNimbusWorkOrderType {
+  const title = (proposalTitle ?? "").toLowerCase();
+  const all = [title, ...itemNames.map((n) => (n ?? "").toLowerCase())].join(" \n ");
+  if (/\binstall|\binstallation|\breplacement|\bnew gutters?\b|\bseamless\b/.test(all)) return "gutter_install";
+  if (/carpentr|fascia|soffit|\bpaint|wood rot|\brotted\b/.test(all)) return "gutter_carpentry";
+  if (/\binspect/.test(all)) return "inspection";
+  return "gutter_cleaning";
+}
+
+// ---------------------------------------------------------------------------
+// Payload building
+
+export type JobNimbusProperty = {
+  address_line: string | null;
+  city: string | null;
+  state: string | null;
+  zip: string | null;
+  homeowner_name: string | null;
+  homeowner_email: string | null;
+  homeowner_phone: string | null;
+};
+
+export type JobNimbusWorkOrderSource = {
+  id: string;
+  number: number;
+  assignee_email: string | null;
+  start_date: string | null;
+  end_date: string | null;
+  notes: string | null;
+  show_prices: boolean;
+};
+
+function clean(value: string | null | undefined): string {
+  return (value ?? "").trim();
+}
+
+export function splitName(full: string | null | undefined): { first_name: string; last_name: string } {
+  const parts = clean(full).replace(/\s+/g, " ").split(" ").filter(Boolean);
+  if (parts.length === 0) return { first_name: "", last_name: "" };
+  if (parts.length === 1) return { first_name: parts[0]!, last_name: "" };
+  return { first_name: parts.slice(0, -1).join(" "), last_name: parts[parts.length - 1]! };
+}
+
+/** "YYYY-MM-DD" -> "MM/DD/YYYY" (JobNimbus all-day date format). */
+export function toJobNimbusDay(iso: string): string {
+  const [y, m, d] = iso.slice(0, 10).split("-");
+  return `${m}/${d}/${y}`;
+}
+
+/**
+ * "YYYY-MM-DD" -> Unix seconds at midnight America/New_York on that day, the
+ * way JobNimbus stores all-day work order dates.
+ */
+export function easternMidnightUnix(iso: string): number {
+  const [y, m, d] = iso.slice(0, 10).split("-").map(Number) as [number, number, number];
+  const utcMidnight = Date.UTC(y, m - 1, d, 0, 0, 0);
+  // Offset of New York from UTC at that instant (handles EST / EDT).
+  const probe = new Date(utcMidnight + 12 * 3600 * 1000);
+  const ny = new Date(probe.toLocaleString("en-US", { timeZone: "America/New_York" }));
+  const utc = new Date(probe.toLocaleString("en-US", { timeZone: "UTC" }));
+  const offsetMs = ny.getTime() - utc.getTime();
+  return Math.round((utcMidnight - offsetMs) / 1000);
+}
+
+export function buildJobNimbusContactPayload(p: JobNimbusProperty): Record<string, unknown> {
+  const name = clean(p.homeowner_name);
+  const { first_name, last_name } = splitName(name);
+  const display = name || clean(p.address_line) || clean(p.homeowner_email) || "PlanitService customer";
+  const phone = clean(p.homeowner_phone);
+  const payload: Record<string, unknown> = {
+    first_name,
+    last_name,
+    display_name: display,
+    address_line1: clean(p.address_line),
+    city: clean(p.city),
+    state_text: clean(p.state),
+    zip: clean(p.zip),
+    record_type_name: "Customer",
+    source_name: "PlanitService",
+    location: { id: 1 },
+  };
+  const email = clean(p.homeowner_email);
+  if (email) payload.email = email;
+  if (phone) payload.mobile_phone = phone;
+  return payload;
+}
+
+export type JobNimbusItem = {
+  name: string;
+  description: string;
+  quantity: number;
+  price: number;
+  amount: number;
+  uom: "Items";
+  item_type: "material";
+  color?: string;
+  sku?: string;
+};
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+/** Map work_order_items. Prices go over only when the WO shows prices. */
+export function mapJobNimbusItems(
+  items: readonly Pick<WorkOrderItem, "name" | "description" | "qty" | "unit_price" | "color" | "sku" | "location_note">[],
+  showPrices: boolean,
+): JobNimbusItem[] {
+  return items.map((i) => {
+    const qty = Number(i.qty) || 0;
+    const unit = Number(i.unit_price) || 0;
+    const descParts = [clean(i.description), clean(i.location_note) ? `Location: ${clean(i.location_note)}` : ""].filter(
+      Boolean,
+    );
+    const out: JobNimbusItem = {
+      name: clean(i.name) || "Item",
+      description: descParts.join("\n"),
+      quantity: qty,
+      price: showPrices ? round2(unit) : 0,
+      amount: showPrices ? round2(qty * unit) : 0,
+      uom: "Items",
+      item_type: "material",
+    };
+    if (clean(i.color)) out.color = clean(i.color);
+    if (clean(i.sku)) out.sku = clean(i.sku);
+    return out;
+  });
+}
+
+export function buildJobNimbusInternalNote(input: {
+  workOrder: Pick<JobNimbusWorkOrderSource, "number" | "assignee_email" | "notes">;
+  proposalTitle: string | null;
+  property: Pick<JobNimbusProperty, "address_line" | "city" | "state" | "zip">;
+}): string {
+  const lines = [`PlanitService ${workOrderNumberLabel(input.workOrder.number)}`];
+  if (clean(input.proposalTitle)) lines.push(`Proposal: ${clean(input.proposalTitle)}`);
+  const addr = [
+    clean(input.property.address_line),
+    clean(input.property.city),
+    [clean(input.property.state), clean(input.property.zip)].filter(Boolean).join(" "),
+  ]
+    .filter(Boolean)
+    .join(", ");
+  if (addr) lines.push(`Property: ${addr}`);
+  if (clean(input.workOrder.assignee_email)) lines.push(`Assigned worker: ${clean(input.workOrder.assignee_email)}`);
+  if (clean(input.workOrder.notes)) lines.push(`Notes: ${clean(input.workOrder.notes)}`);
+  return lines.join("\n").slice(0, 4000);
+}
+
+export function buildJobNimbusWorkOrderPayload(input: {
+  workOrder: JobNimbusWorkOrderSource;
+  items: readonly Pick<WorkOrderItem, "name" | "description" | "qty" | "unit_price" | "color" | "sku" | "location_note">[];
+  proposalTitle: string | null;
+  property: JobNimbusProperty;
+  contactJnid: string;
+  type: JobNimbusWorkOrderType;
+}): Record<string, unknown> {
+  const info = JOBNIMBUS_TYPE_INFO[input.type];
+  const wo = input.workOrder;
+  const payload: Record<string, unknown> = {
+    related: [{ id: input.contactJnid }],
+    location: { id: 1 },
+    external_id: wo.id,
+    record_type: info.record_type,
+    status: info.status,
+    internal_note: buildJobNimbusInternalNote({
+      workOrder: wo,
+      proposalTitle: input.proposalTitle,
+      property: input.property,
+    }),
+    items: mapJobNimbusItems(input.items, wo.show_prices !== false),
+  };
+  const start = clean(wo.start_date).slice(0, 10) || null;
+  const end = clean(wo.end_date).slice(0, 10) || null;
+  if (start || end) {
+    payload.all_day = true;
+    if (start) {
+      payload.date_start = easternMidnightUnix(start);
+      payload.all_day_start_date = toJobNimbusDay(start);
+    }
+    const endDay = end ?? null;
+    if (endDay) {
+      payload.date_end = easternMidnightUnix(endDay);
+      payload.all_day_end_date = toJobNimbusDay(endDay);
+    } else if (start) {
+      payload.all_day_end_date = toJobNimbusDay(start);
+    }
+  }
+  return payload;
+}
+
+// ---------------------------------------------------------------------------
+// Stored sync state
+
+export type JobNimbusSyncState = {
+  work_order_id: string;
+  number: string | null;
+  contact_id: string | null;
+  synced_at: string | null;
+};
+
+export type JobNimbusPanelInfo = {
+  /** True only for Gutters Plus / Painting Plus. */
+  jobNimbusEnabled: boolean;
+  /** False when migration 0065 has not run yet. */
+  jobNimbusReady: boolean;
+  jobNimbus: JobNimbusSyncState | null;
+  jobNimbusDefaultType: JobNimbusWorkOrderType;
+};
+
+function isMissingColumnError(err: unknown): boolean {
+  const code = (err as { code?: string } | null)?.code;
+  if (code === "42703") return true;
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /column "?jobnimbus_[a-z_]+"? (of relation "work_orders" )?does not exist/i.test(msg);
+}
+
+function toIso(value: unknown): string | null {
+  if (value == null) return null;
+  if (value instanceof Date) return value.toISOString();
+  return String(value);
+}
+
+/** Read the stored JobNimbus ids for a WO. Null ids when 0065 hasn't run. */
+export async function readJobNimbusState(
+  sql: Sql,
+  companyId: string,
+  workOrderId: string,
+): Promise<{ ready: boolean; state: JobNimbusSyncState | null }> {
+  try {
+    const rows = await sql<{
+      jobnimbus_work_order_id: string | null;
+      jobnimbus_contact_id: string | null;
+      jobnimbus_number: string | null;
+      jobnimbus_synced_at: unknown;
+    }>`
+      select jobnimbus_work_order_id, jobnimbus_contact_id, jobnimbus_number, jobnimbus_synced_at
+      from work_orders where id = ${workOrderId} and company_id = ${companyId} limit 1
+    `;
+    const r = rows[0];
+    if (!r || !r.jobnimbus_work_order_id) return { ready: true, state: null };
+    return {
+      ready: true,
+      state: {
+        work_order_id: r.jobnimbus_work_order_id,
+        number: r.jobnimbus_number ?? null,
+        contact_id: r.jobnimbus_contact_id ?? null,
+        synced_at: toIso(r.jobnimbus_synced_at),
+      },
+    };
+  } catch (err) {
+    if (isMissingColumnError(err)) return { ready: false, state: null };
+    throw err;
+  }
+}
+
+/** JobNimbus fields for the work order panel. Nothing JobNimbus for other companies. */
+export async function jobNimbusPanelInfo(
+  sql: Sql,
+  companyId: string,
+  workOrder: { id: string; proposal_id: string },
+  items: readonly { name: string }[],
+): Promise<JobNimbusPanelInfo> {
+  if (!isJobNimbusEnabledCompany(companyId)) {
+    return { jobNimbusEnabled: false, jobNimbusReady: false, jobNimbus: null, jobNimbusDefaultType: "gutter_cleaning" };
+  }
+  const title = (
+    await sql<{ title: string | null }>`
+      select title from proposals where id = ${workOrder.proposal_id} and company_id = ${companyId} limit 1
+    `
+  )[0]?.title ?? null;
+  const stored = await readJobNimbusState(sql, companyId, workOrder.id);
+  return {
+    jobNimbusEnabled: true,
+    jobNimbusReady: stored.ready,
+    jobNimbus: stored.state,
+    jobNimbusDefaultType: defaultJobNimbusWorkOrderType(title, items.map((i) => i.name)),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// JobNimbus API calls (server only)
+
+export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+
+class JobNimbusApiError extends Error {}
+
+async function jnRequest(
+  fetchImpl: FetchLike,
+  apiKey: string,
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown,
+): Promise<unknown> {
+  let res: Response;
+  try {
+    res = await fetchImpl(`${JOBNIMBUS_API_BASE}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: "application/json",
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new JobNimbusApiError("Could not reach JobNimbus. Try again in a moment.");
+  }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) {
+    if (res.status === 401 || res.status === 403) {
+      throw new JobNimbusApiError("JobNimbus rejected the API key. Check JOBNIMBUS_API_KEY in Netlify.");
+    }
+    // Never echo the key; JobNimbus error bodies don't contain it, but keep it short.
+    const detail = text.replace(/\s+/g, " ").trim().slice(0, 200);
+    throw new JobNimbusApiError(`JobNimbus returned an error (${res.status})${detail ? `: ${detail}` : "."}`);
+  }
+  if (!text.trim()) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+function resultsOf(data: unknown): Record<string, unknown>[] {
+  if (Array.isArray(data)) return data as Record<string, unknown>[];
+  if (data && typeof data === "object") {
+    const r = (data as { results?: unknown }).results;
+    if (Array.isArray(r)) return r as Record<string, unknown>[];
+  }
+  return [];
+}
+
+function str(v: unknown): string | null {
+  if (v == null) return null;
+  const s = String(v).trim();
+  return s ? s : null;
+}
+
+function filterParam(field: string, value: string): string {
+  return encodeURIComponent(JSON.stringify({ must: [{ term: { [field]: value } }, { term: { is_active: true } }] }));
+}
+
+async function findContact(
+  fetchImpl: FetchLike,
+  apiKey: string,
+  p: JobNimbusProperty,
+): Promise<string | null> {
+  const email = clean(p.homeowner_email);
+  if (email) {
+    for (const candidate of [...new Set([email, email.toLowerCase()])]) {
+      const data = await jnRequest(fetchImpl, apiKey, "GET", `/contacts?size=5&filter=${filterParam("email", candidate)}`);
+      const hit = resultsOf(data).find((c) => str(c.jnid) && (str(c.email) ?? "").toLowerCase() === email.toLowerCase());
+      if (hit) return str(hit.jnid);
+    }
+  }
+  const address = clean(p.address_line);
+  if (address) {
+    const data = await jnRequest(
+      fetchImpl,
+      apiKey,
+      "GET",
+      `/contacts?size=5&filter=${filterParam("address_line1", address)}`,
+    );
+    const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+    const hit = resultsOf(data).find(
+      (c) => str(c.jnid) && norm(str(c.address_line1) ?? "") === norm(address) && c.is_active !== false,
+    );
+    if (hit) return str(hit.jnid);
+  }
+  return null;
+}
+
+async function createContact(fetchImpl: FetchLike, apiKey: string, p: JobNimbusProperty): Promise<string> {
+  const data = await jnRequest(fetchImpl, apiKey, "POST", "/contacts", buildJobNimbusContactPayload(p));
+  const obj = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
+  const nested = (obj.contact ?? obj.data ?? obj.result) as Record<string, unknown> | undefined;
+  const jnid = str(obj.jnid) ?? (nested && typeof nested === "object" ? str(nested.jnid) : null);
+  if (!jnid) throw new JobNimbusApiError("JobNimbus did not return the new contact. Check JobNimbus before retrying.");
+  return jnid;
+}
+
+async function findWorkOrderByExternalId(
+  fetchImpl: FetchLike,
+  apiKey: string,
+  externalId: string,
+): Promise<{ jnid: string; number: string | null } | null> {
+  const filter = encodeURIComponent(JSON.stringify({ must: [{ term: { external_id: externalId } }] }));
+  const data = await jnRequest(fetchImpl, apiKey, "GET", `/v2/workorders?size=1&filter=${filter}`);
+  const hit = resultsOf(data).find((w) => str(w.jnid) && str(w.external_id) === externalId);
+  if (!hit) return null;
+  return { jnid: str(hit.jnid)!, number: str(hit.number) };
+}
+
+export type JobNimbusSyncResult = {
+  ok: true;
+  /** True when the WO was already in JobNimbus; nothing new was created. */
+  alreadySynced: boolean;
+  jobNimbus: JobNimbusSyncState;
+};
+
+export type JobNimbusSyncOptions = {
+  apiKey?: string | null;
+  fetchImpl?: FetchLike;
+  type?: JobNimbusWorkOrderType | null;
+};
+
+/**
+ * Send one PlanitService work order to JobNimbus. Idempotent:
+ *  - returns the stored sync if jobnimbus_work_order_id is already set;
+ *  - otherwise looks for a JobNimbus work order with external_id = WO id and
+ *    links it instead of creating another.
+ * The WO row is locked (FOR UPDATE) for the duration so two clicks can't race.
+ */
+export async function syncWorkOrderToJobNimbus(
+  sql: Sql,
+  companyId: string,
+  workOrderId: string,
+  actor: string,
+  opts: JobNimbusSyncOptions = {},
+): Promise<JobNimbusSyncResult> {
+  if (!isJobNimbusEnabledCompany(companyId)) throw new Error(JOBNIMBUS_NOT_ENABLED);
+  const apiKey = (opts.apiKey !== undefined ? opts.apiKey : process.env.JOBNIMBUS_API_KEY)?.trim();
+  if (!apiKey) throw new Error(JOBNIMBUS_NOT_CONFIGURED);
+  const fetchImpl: FetchLike = opts.fetchImpl ?? ((url, init) => fetch(url, init));
+  if (opts.type != null && !isJobNimbusWorkOrderType(opts.type)) throw new Error("Pick a valid JobNimbus work order type.");
+
+  const pre = await readJobNimbusState(sql, companyId, workOrderId);
+  if (!pre.ready) throw new Error(JOBNIMBUS_NOT_READY);
+
+  const rows = await sql<JobNimbusWorkOrderSource & { company_id: string; proposal_id: string; property_id: string }>`
+    select id, company_id, proposal_id, property_id, number, assignee_email, start_date, end_date, notes, show_prices
+    from work_orders where id = ${workOrderId} and company_id = ${companyId} limit 1
+  `;
+  const wo = rows[0];
+  if (!wo) throw new Error("Work order not found");
+
+  const stored = await readJobNimbusState(sql, companyId, wo.id);
+  if (stored.state) return { ok: true, alreadySynced: true, jobNimbus: stored.state };
+
+  const proposalTitle =
+    (await sql<{ title: string | null }>`select title from proposals where id = ${wo.proposal_id} limit 1`)[0]?.title ??
+    null;
+  const property = (
+    await sql<JobNimbusProperty>`
+      select address_line, city, state, zip, homeowner_name, homeowner_email, homeowner_phone
+      from properties where id = ${wo.property_id} limit 1
+    `
+  )[0] ?? {
+    address_line: null,
+    city: null,
+    state: null,
+    zip: null,
+    homeowner_name: null,
+    homeowner_email: null,
+    homeowner_phone: null,
+  };
+  const items = await sql<WorkOrderItem>`
+    select * from work_order_items where work_order_id = ${wo.id} order by sort_order, name
+  `;
+  const type = opts.type ?? defaultJobNimbusWorkOrderType(proposalTitle, items.map((i) => i.name));
+  const normalized: JobNimbusWorkOrderSource = {
+    id: wo.id,
+    number: Number(wo.number),
+    assignee_email: wo.assignee_email,
+    start_date: wo.start_date ? String(wo.start_date).slice(0, 10) : null,
+    end_date: wo.end_date ? String(wo.end_date).slice(0, 10) : null,
+    notes: wo.notes,
+    show_prices: wo.show_prices !== false,
+  };
+
+  // Lock the row so concurrent clicks serialize; the second sees the saved id.
+  await sql`select id from work_orders where id = ${wo.id} and company_id = ${companyId} for update`;
+  const again = await readJobNimbusState(sql, companyId, wo.id);
+  if (again.state) return { ok: true, alreadySynced: true, jobNimbus: again.state };
+
+  const existing = await findWorkOrderByExternalId(fetchImpl, apiKey, wo.id);
+  let jnid: string;
+  let number: string | null;
+  let contactId: string | null = null;
+  let alreadySynced = false;
+  if (existing) {
+    jnid = existing.jnid;
+    number = existing.number;
+    alreadySynced = true;
+  } else {
+    contactId = await findContact(fetchImpl, apiKey, property);
+    if (!contactId) contactId = await createContact(fetchImpl, apiKey, property);
+    const payload = buildJobNimbusWorkOrderPayload({
+      workOrder: normalized,
+      items,
+      proposalTitle,
+      property,
+      contactJnid: contactId,
+      type,
+    });
+    const data = await jnRequest(fetchImpl, apiKey, "POST", "/v2/workorders", payload);
+    const obj = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
+    const nested = (obj.workorder ?? obj.data ?? obj.result) as Record<string, unknown> | undefined;
+    const created = str(obj.jnid) ?? (nested && typeof nested === "object" ? str(nested.jnid) : null);
+    if (!created) {
+      throw new JobNimbusApiError("JobNimbus did not return the new work order. Check JobNimbus before retrying.");
+    }
+    jnid = created;
+    number = str(obj.number) ?? (nested && typeof nested === "object" ? str(nested.number) : null);
+  }
+
+  await sql`
+    update work_orders
+    set jobnimbus_work_order_id = ${jnid},
+        jobnimbus_contact_id = ${contactId},
+        jobnimbus_number = ${number},
+        jobnimbus_synced_at = now(),
+        updated_at = updated_at
+    where id = ${wo.id} and company_id = ${companyId}
+  `;
+  const label = number ? `WO #${number}` : `id ${jnid}`;
+  await sql`
+    insert into work_order_events (id, work_order_id, company_id, actor, kind, from_status, to_status, detail)
+    values (${crypto.randomUUID()}, ${wo.id}, ${companyId}, ${actor}, ${"jobnimbus"}, null, null,
+      ${alreadySynced ? `Linked to existing JobNimbus work order (${label})` : `Sent to JobNimbus (${label})`})
+  `;
+  const saved = await readJobNimbusState(sql, companyId, wo.id);
+  return {
+    ok: true,
+    alreadySynced,
+    jobNimbus: saved.state ?? { work_order_id: jnid, number, contact_id: contactId, synced_at: null },
+  };
+}
