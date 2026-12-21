@@ -1627,7 +1627,8 @@ export const listShopIndex = createServerFn({ method: "GET" })
       from proposals pr
       join properties p on p.id = pr.property_id
       where pr.company_id = ${company.id}
-        and pr.status not in (${"completed"}, ${"accepted"})
+        and pr.status != ${"completed"}
+        and not exists (select 1 from jobs j where j.proposal_id = pr.id)
       order by pr.created_at desc
     `;
     const jobRows = await sql<{
