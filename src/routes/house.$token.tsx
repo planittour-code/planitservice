@@ -17,7 +17,8 @@ import { Wordmark } from "@/components/logo";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isSampleHouseToken } from "@/lib/housefile/sample";
 import { getHouseByToken } from "@/lib/housefile/server";
-import type { PropertyPhoto, ProposalListRow } from "@/lib/housefile/types";
+import type { ProposalListRow } from "@/lib/housefile/types";
+import { heroPhoto } from "@/lib/housefile/map-photo";
 
 export const Route = createFileRoute("/house/$token")({
   loader: async ({ params }) => {
@@ -63,7 +64,7 @@ function HousePage() {
   const file = q.data;
   const p = file.property;
   const sample = isSampleHouseToken(token) || isSampleHouseToken(p.share_token);
-  const hero = file.photos.find((ph: PropertyPhoto) => ph.category === "exterior") ?? file.photos[0];
+  const hero = heroPhoto(file.photos);
   const latest = file.proposals.find(
     (pr: ProposalListRow) => pr.status !== "completed" && pr.status !== "pending" && pr.status !== "draft",
   );

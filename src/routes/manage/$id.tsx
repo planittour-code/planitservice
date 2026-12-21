@@ -22,6 +22,7 @@ import { FileSectionNav, MANAGER_SECTIONS } from "@/components/file-section-nav"
 import { MaintenanceChecklist, ScheduleTask } from "@/components/maintenance-checklist";
 import { RfpForm, RfpList } from "@/components/rfp-panel";
 import { CATEGORY_PHOTO } from "@/lib/housefile/fields";
+import { heroPhoto } from "@/lib/housefile/map-photo";
 import {
   addPortfolioMaintenance,
   completePortfolioMaintenance,
@@ -100,7 +101,7 @@ function ManageRecord() {
   const p = house.property;
   const open = tasks.filter((t) => !t.completed_at);
   const due = open.filter((t) => new Date(t.due_on) <= new Date(Date.now() + 14 * 86400000));
-  const hero = house.photos.find((ph) => ph.category === "exterior") ?? house.photos[0];
+  const hero = heroPhoto(house.photos);
   const agreed = acceptedEstimates ?? [];
 
   const sections = agreed.length

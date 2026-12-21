@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { StreetView } from "@/components/street-view";
+import { heroPhoto } from "@/lib/housefile/map-photo";
 import { InvoiceDoc } from "@/components/invoice-doc";
 import { Mark } from "@/components/logo";
 import { estimateEmailCopy } from "@/lib/housefile/estimate-email";
@@ -405,8 +406,7 @@ export function ProposalDoc({
 function estimateHeroSrc(bundle: ProposalBundle) {
   return (
     bundle.proposal.cover_photo_src ||
-    bundle.house.photos.find((p) => p.category === "exterior")?.src ||
-    bundle.house.photos[0]?.src ||
+    heroPhoto(bundle.house.photos)?.src ||
     null
   );
 }

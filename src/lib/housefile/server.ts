@@ -70,6 +70,7 @@ import {
   sameAddress,
 } from "./address-claim";
 import { geocodeLine, parseStreet, standardizeFromCensus, suggestFromPhoton, type AddressHit } from "./geocode";
+import { ensureMapPhotoFirst, MAP_PHOTO_CATEGORY } from "./map-photo";
 import {
   ESTIMATE_KEY,
   estimatePhotos,
@@ -1062,7 +1063,7 @@ async function loadHouse(sql: Sql, property: Property): Promise<HouseFile> {
     select * from property_facts where property_id = ${property.id} order by field_key
   `;
   const photos = await sql<PropertyPhoto>`
-    select * from property_photos where property_id = ${property.id} order by created_at desc
+    select * from property_photos where property_id = ${property.id} order by case when category = ${MAP_PHOTO_CATEGORY} then 0 else 1 end, created_at desc
   `;
   const jobs = await sql<Job>`
     select * from jobs where property_id = ${property.id} order by completed_at desc
@@ -1447,7 +1448,7 @@ export const getDashboard = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','pending','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'map' then 0 when ph.category = 'exterior' then 1 else 2 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at
       from properties p
@@ -1581,7 +1582,7 @@ export const listShopIndex = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','pending','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'map' then 0 when ph.category = 'exterior' then 1 else 2 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at
       from properties p
@@ -2141,7 +2142,7 @@ export const getQuoteHouse = createServerFn({ method: "GET" })
     const photos = await sql<PropertyPhoto>`
       select * from property_photos
       where property_id = ${property.id}
-      order by case when category = ${"exterior"} then 0 else 1 end, created_at desc
+      order by case when category = ${MAP_PHOTO_CATEGORY} then 0 when category = ${"exterior"} then 1 else 2 end, created_at desc
       limit 8
     `;
     return {
@@ -2398,6 +2399,8 @@ export const createProposalFromWizard = createServerFn({ method: "POST" })
         )
       `;
     }
+    // Photos added on the quote: save the address map as the first photo.
+    await ensureMapPhotoFirst(sql, property.id);
 
     if (role === "owner") {
       await writeProposedCostsToBook(sql, company.id, priced, takeoff);
@@ -2765,7 +2768,8 @@ export const addPhotoContractor = createServerFn({ method: "POST" })
       throw new Error("Invalid photo");
     }
     const count = await sql<{ c: number }>`
-      select count(*)::int as c from property_photos where property_id = ${data.propertyId}
+      select count(*)::int as c from property_photos
+      where property_id = ${data.propertyId} and category <> ${MAP_PHOTO_CATEGORY}
     `;
     if (num(count[0]?.c) >= 12) throw new Error("This Property Record already has 12 photos");
     await sql`
@@ -2775,6 +2779,8 @@ export const addPhotoContractor = createServerFn({ method: "POST" })
         ${data.caption.trim() || null}, ${data.category || "general"}, ${"contractor"}
       )
     `;
+    // Keep the address map as the first photo on the Property Record.
+    await ensureMapPhotoFirst(sql, data.propertyId);
     return { ok: true as const };
   });
 
@@ -3179,7 +3185,8 @@ export const addPhotoPublic = createServerFn({ method: "POST" })
     if (!rows[0]) throw new Error("Property Record not found");
     if (!data.src.startsWith("data:image/")) throw new Error("Invalid photo");
     const count = await sql<{ c: number }>`
-      select count(*)::int as c from property_photos where property_id = ${rows[0].id}
+      select count(*)::int as c from property_photos
+      where property_id = ${rows[0].id} and category <> ${MAP_PHOTO_CATEGORY}
     `;
     if (num(count[0]?.c) >= 12) throw new Error("This Property Record already has 12 photos");
     await sql`
@@ -3189,6 +3196,8 @@ export const addPhotoPublic = createServerFn({ method: "POST" })
         ${data.caption.trim() || null}, ${data.category || "general"}, ${"homeowner"}
       )
     `;
+    // Keep the address map as the first photo on the Property Record.
+    await ensureMapPhotoFirst(sql, rows[0].id);
     return { ok: true as const };
   });
 
@@ -4461,7 +4470,7 @@ export const getMyHouses = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'map' then 0 when ph.category = 'exterior' then 1 else 2 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at,
         (select pr.title from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised') order by pr.created_at desc limit 1) as open_title,
@@ -4938,7 +4947,7 @@ export const getHousehold = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'map' then 0 when ph.category = 'exterior' then 1 else 2 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at,
         (select pr.title from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised') order by pr.created_at desc limit 1) as open_title,
@@ -6612,7 +6621,7 @@ export const getPortfolio = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'map' then 0 when ph.category = 'exterior' then 1 else 2 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at,
         (select pr.title from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised') order by pr.created_at desc limit 1) as open_title,
@@ -7141,7 +7150,7 @@ export const getNamedWorkInvite = createServerFn({ method: "GET" })
     )[0];
     if (!property) throw new Error("Property not found");
     const photos = await sql<PropertyPhoto>`
-      select * from property_photos where property_id = ${property.id} order by created_at desc
+      select * from property_photos where property_id = ${property.id} order by case when category = ${MAP_PHOTO_CATEGORY} then 0 else 1 end, created_at desc
     `;
     return {
       invite,

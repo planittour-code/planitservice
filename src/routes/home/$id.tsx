@@ -33,6 +33,7 @@ import {
   updateHomeMaintenance,
 } from "@/lib/housefile/server";
 import { confirmHomeownerCheckout } from "@/lib/housefile/stripe-billing";
+import { heroPhoto } from "@/lib/housefile/map-photo";
 
 const searchSchema = z.object({
   session_id: z.string().optional(),
@@ -120,7 +121,7 @@ function HomeRecord() {
   const p = house.property;
   const open = tasks.filter((t) => !t.completed_at);
   const due = open.filter((t) => new Date(t.due_on) <= new Date(Date.now() + 14 * 86400000));
-  const hero = house.photos.find((ph) => ph.category === "exterior") ?? house.photos[0];
+  const hero = heroPhoto(house.photos);
 
   return (
     <div className="relative space-y-6 pr-14 sm:pr-16">

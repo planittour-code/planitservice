@@ -8,7 +8,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { UserButton } from "@/lib/auth/gates";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { claimInvite, getHouseByToken } from "@/lib/housefile/server";
-import type { PropertyPhoto, ProposalListRow } from "@/lib/housefile/types";
+import type { ProposalListRow } from "@/lib/housefile/types";
+import { heroPhoto } from "@/lib/housefile/map-photo";
 
 export const Route = createFileRoute("/invite/$token")({
   loader: async ({ params }) => {
@@ -68,7 +69,7 @@ function InvitePage() {
   const file = q.data;
   const p = file.property;
   const open = file.proposals.find((pr: ProposalListRow) => pr.status !== "completed");
-  const hero = file.photos.find((ph: PropertyPhoto) => ph.category === "exterior") ?? file.photos[0];
+  const hero = heroPhoto(file.photos);
   const claimed = Boolean(user && p.homeowner_user_id === user.id);
 
   return (
