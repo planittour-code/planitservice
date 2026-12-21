@@ -187,18 +187,15 @@ export function TeaseCard({ tease }: { tease: AddressTease }) {
   return (
     <aside className="overflow-hidden rounded-xl bg-card shadow-[var(--shadow-border)]">
       <div className="relative">
-        {tease.photo ? (
-          <img src={tease.photo} alt="" className="aspect-[16/9] w-full object-cover" />
-        ) : (
-          <StreetView
-            lat={tease.lat}
-            lng={tease.lng}
-            address={tease.address}
-            city={tease.city}
-            state={tease.state}
-            zip={tease.zip}
-          />
-        )}
+        {/* The live address map stays first here even when the record already has photos. */}
+        <StreetView
+          lat={tease.lat}
+          lng={tease.lng}
+          address={tease.address}
+          city={tease.city}
+          state={tease.state}
+          zip={tease.zip}
+        />
         <div className="pointer-events-none absolute inset-0 grid place-items-center bg-ink/50 px-4">
           <p className="font-display max-w-lg text-center text-[clamp(1.05rem,3.4vw,1.7rem)] font-semibold leading-tight text-balance text-primary-foreground">
             {tease.found

@@ -49,8 +49,8 @@ import {
   workTypesFor,
   WORK_TYPES,
 } from "@/lib/housefile/quote";
-import { aerialUrl, formatLine } from "@/lib/housefile/geocode";
-import { MAP_PHOTO_SRC_PREFIX } from "@/lib/housefile/map-photo";
+import { formatLine } from "@/lib/housefile/geocode";
+import { uploadedPhotos } from "@/lib/housefile/live-map-gallery";
 import { namedShopInviteToken } from "@/lib/housefile/invite";
 import {
   addCustomWork,
@@ -91,10 +91,6 @@ const STEPS = [
   { n: 3, label: "Job" },
   { n: 4, label: "Quote" },
 ];
-
-function isMapPhotoSrc(src: string) {
-  return src.startsWith(MAP_PHOTO_SRC_PREFIX);
-}
 
 export const Route = createFileRoute("/app/new")({
   validateSearch: (s) => searchSchema.parse(s),
@@ -320,23 +316,10 @@ function NewQuote() {
     if (!filePhotos.length) return;
     setHousePhotos((cur) => {
       if (cur.length) return cur;
-      return filePhotos.map((ph) => ph.src).filter(Boolean).slice(0, 8);
+      // Saved copies of the address map are skipped: the live map is shown first instead.
+      return uploadedPhotos(filePhotos).map((ph) => ph.src).filter(Boolean).slice(0, 8);
     });
   }, [house.data?.photos]);
-
-  // Once the quote has a house photo, show the address map as the first photo.
-  // It is saved to the Property Record (first) when the quote is created.
-  const mapLat = geo.data?.lat;
-  const mapLng = geo.data?.lng;
-  useEffect(() => {
-    if (!user || usingDemo) return;
-    if (typeof mapLat !== "number" || typeof mapLng !== "number") return;
-    const mapSrc = aerialUrl(mapLat, mapLng);
-    setHousePhotos((cur) => {
-      if (!cur.length || cur.some(isMapPhotoSrc)) return cur;
-      return [mapSrc, ...cur];
-    });
-  }, [user, usingDemo, mapLat, mapLng, housePhotos]);
 
   const workKits = useMemo(() => {
     if (user) return (kitsQ.data?.kits ?? []).filter((kit) => kit.work_id === workId);

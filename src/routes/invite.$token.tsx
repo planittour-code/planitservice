@@ -1,4 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { LiveMapGallery } from "@/components/live-map-gallery";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { Wordmark } from "@/components/logo";
@@ -9,7 +10,6 @@ import { UserButton } from "@/lib/auth/gates";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { claimInvite, getHouseByToken } from "@/lib/housefile/server";
 import type { ProposalListRow } from "@/lib/housefile/types";
-import { heroPhoto } from "@/lib/housefile/map-photo";
 
 export const Route = createFileRoute("/invite/$token")({
   loader: async ({ params }) => {
@@ -69,7 +69,6 @@ function InvitePage() {
   const file = q.data;
   const p = file.property;
   const open = file.proposals.find((pr: ProposalListRow) => pr.status !== "completed");
-  const hero = heroPhoto(file.photos);
   const claimed = Boolean(user && p.homeowner_user_id === user.id);
 
   return (
@@ -90,13 +89,13 @@ function InvitePage() {
         )}
       </PublicHeader>
       <main className="hf-rise mx-auto max-w-3xl space-y-8 px-5 pb-16 pt-6">
-        {hero && (
-          <img
-            src={hero.src}
-            alt={p.address_line}
-            className="aspect-[16/9] min-h-40 w-full rounded-xl object-cover shadow-[var(--shadow-border)]"
-          />
-        )}
+        <LiveMapGallery
+          address={p.address_line}
+          city={p.city}
+          state={p.state}
+          zip={p.zip}
+          photos={file.photos}
+        />
         <header className="space-y-3">
           <p className="text-sm tracking-wide text-muted-foreground uppercase">
             {file.company.id === "co_household" ? "Your property manager sent this" : `${file.company.name} sent this`}

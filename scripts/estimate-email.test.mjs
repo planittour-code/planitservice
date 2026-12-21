@@ -17,7 +17,7 @@ test("estimate email copy lives in a shared helper", () => {
 
 test("proposal doc previews that letter next to send", () => {
   const doc = readFileSync(join(root, "src/components/proposal-doc.tsx"), "utf8");
-  const proposalDoc = doc.slice(doc.indexOf("export function ProposalDoc"), doc.indexOf("function estimateHeroSrc"));
+  const proposalDoc = doc.slice(doc.indexOf("export function ProposalDoc"), doc.indexOf("function EstimateHero"));
   assert.match(doc, /function ContractorNotesAndSend/);
   assert.match(doc, /function CustomerEmailPreview/);
   assert.match(doc, /Preview as it appears in email/);

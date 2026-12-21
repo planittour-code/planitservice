@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { LiveMapGallery } from "@/components/live-map-gallery";
 import { PropertyInvoices } from "@/components/invoice-panel";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -33,7 +34,6 @@ import {
   updateHomeMaintenance,
 } from "@/lib/housefile/server";
 import { confirmHomeownerCheckout } from "@/lib/housefile/stripe-billing";
-import { heroPhoto } from "@/lib/housefile/map-photo";
 
 const searchSchema = z.object({
   session_id: z.string().optional(),
@@ -121,18 +121,17 @@ function HomeRecord() {
   const p = house.property;
   const open = tasks.filter((t) => !t.completed_at);
   const due = open.filter((t) => new Date(t.due_on) <= new Date(Date.now() + 14 * 86400000));
-  const hero = heroPhoto(house.photos);
 
   return (
     <div className="relative space-y-6 pr-14 sm:pr-16">
       <HomeownerSectionNav />
-      {hero && (
-        <img
-          src={hero.src}
-          alt=""
-          className="aspect-[16/9] w-full rounded-xl object-cover shadow-[var(--shadow-border)]"
-        />
-      )}
+      <LiveMapGallery
+        address={p.address_line}
+        city={p.city}
+        state={p.state}
+        zip={p.zip}
+        photos={house.photos}
+      />
       <header className="space-y-2">
         <p className="text-sm tracking-wide text-muted-foreground uppercase">
           {p.is_primary_residence ? "Primary residence · " : ""}

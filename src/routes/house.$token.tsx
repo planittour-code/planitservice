@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { LiveMapGallery } from "@/components/live-map-gallery";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   Completeness,
@@ -18,7 +19,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { isSampleHouseToken } from "@/lib/housefile/sample";
 import { getHouseByToken } from "@/lib/housefile/server";
 import type { ProposalListRow } from "@/lib/housefile/types";
-import { heroPhoto } from "@/lib/housefile/map-photo";
 
 export const Route = createFileRoute("/house/$token")({
   loader: async ({ params }) => {
@@ -64,22 +64,21 @@ function HousePage() {
   const file = q.data;
   const p = file.property;
   const sample = isSampleHouseToken(token) || isSampleHouseToken(p.share_token);
-  const hero = heroPhoto(file.photos);
   const latest = file.proposals.find(
     (pr: ProposalListRow) => pr.status !== "completed" && pr.status !== "pending" && pr.status !== "draft",
   );
 
   const body = (
     <>
-      {hero && (
-        <div className="mx-auto max-w-3xl px-5 pt-6">
-          <img
-            src={hero.src}
-            alt={hero.caption || p.address_line}
-            className="aspect-[16/9] min-h-40 w-full rounded-xl object-cover shadow-[var(--shadow-border)]"
-          />
-        </div>
-      )}
+      <div className="mx-auto max-w-3xl px-5 pt-6">
+        <LiveMapGallery
+          address={p.address_line}
+          city={p.city}
+          state={p.state}
+          zip={p.zip}
+          photos={file.photos}
+        />
+      </div>
       <main className="hf-rise mx-auto max-w-3xl space-y-6 px-4 py-5 sm:px-5">
         {sample && (
           <p className="rounded-xl bg-card px-4 py-3 text-sm shadow-[var(--shadow-border)]">
