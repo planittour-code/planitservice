@@ -961,7 +961,15 @@ async function writeAcceptedWorkToFiles(sql: Sql, proposal: Proposal) {
     order by sort_order
   `;
   if (items.length === 0) return;
-  const completedAt = (proposal.accepted_at || new Date().toISOString()).slice(0, 10);
+  // accepted_at is timestamptz; pg / PGLite return it as a Date, not a string.
+  const acceptedAt: unknown = proposal.accepted_at;
+  const completedAt = (
+    acceptedAt instanceof Date
+      ? acceptedAt.toISOString()
+      : acceptedAt
+        ? String(acceptedAt)
+        : new Date().toISOString()
+  ).slice(0, 10);
   const files = await filesAtAddress(sql, property);
   for (const file of files) {
     await writeJobOnFile(sql, {

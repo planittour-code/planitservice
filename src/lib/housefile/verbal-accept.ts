@@ -12,9 +12,24 @@
 import type { Sql } from "../db";
 import { ensureWorkOrder } from "./work-orders";
 
+/**
+ * Full proposals row, as loaded by `select *`. writeAcceptedWorkToFiles reads
+ * company_id, title, accepted_at, etc., so a partial row (id only) is not enough.
+ * accepted_at is a timestamptz: pg / PGLite hand it back as a Date at runtime.
+ */
+export type AcceptedProposalRow = {
+  id: string;
+  company_id: string;
+  property_id: string;
+  status: string;
+  title: string;
+  accepted_at: string | Date | null;
+  [column: string]: unknown;
+};
+
 export type VerbalAcceptDeps = {
   /** writeAcceptedWorkToFiles from server.ts. */
-  fileAcceptedWork: (sql: Sql, proposal: { id: string }) => Promise<void>;
+  fileAcceptedWork: (sql: Sql, proposal: AcceptedProposalRow) => Promise<void>;
   /** stampComplimentaryWindow from booking.ts. */
   stampComplimentaryWindow: (sql: Sql, propertyId: string, startedAt: Date) => Promise<void>;
   /** sundayOfWeek from maintain.ts. */
@@ -101,9 +116,11 @@ export async function acceptProposalVerbalForShop(
     }
   }
 
+  // Full row (like acceptProposalPublic): writeAcceptedWorkToFiles needs
+  // company_id, title, accepted_at and the rest of the proposal.
   const proposal = (
-    await sql<{ id: string; property_id: string; status: string }>`
-      select id, property_id, status from proposals where id = ${current.id} limit 1
+    await sql<AcceptedProposalRow>`
+      select * from proposals where id = ${current.id} limit 1
     `
   )[0]!;
   await deps.fileAcceptedWork(sql, proposal);

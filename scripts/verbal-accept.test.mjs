@@ -59,12 +59,13 @@ async function seedProposal(sql, companyId, status) {
 }
 
 function deps() {
-  const calls = { filed: [], stamped: [] };
+  const calls = { filed: [], filedRows: [], stamped: [] };
   return {
     calls,
     deps: {
       fileAcceptedWork: async (_sql, p) => {
         calls.filed.push(p.id);
+        calls.filedRows.push(p);
       },
       stampComplimentaryWindow: async (_sql, propertyId) => {
         calls.stamped.push(propertyId);
@@ -93,6 +94,15 @@ test("verbal accept: sent estimate -> accepted, files work, creates WO, records 
   assert.equal(p.status, "accepted");
   assert.ok(p.accepted_at);
   assert.deepEqual(d.calls.filed, [proposalId]);
+  // fileAcceptedWork (writeAcceptedWorkToFiles) must get the FULL proposal row,
+  // not a partial { id, property_id, status } — it writes company_id, title, accepted_at.
+  const filed = d.calls.filedRows[0];
+  assert.equal(filed.company_id, shop);
+  assert.equal(filed.property_id, propertyId);
+  assert.equal(filed.title, "Gutters");
+  assert.equal(filed.status, "accepted");
+  assert.ok(filed.accepted_at, "accepted_at is loaded");
+  assert.ok(filed.share_token);
   assert.deepEqual(d.calls.stamped, [propertyId]);
   assert.equal(await count(sql, "select count(*) c from work_orders where proposal_id = $1", [proposalId]), 1);
   assert.ok(r.workOrderId);
@@ -173,4 +183,46 @@ test("server wires acceptProposalVerbal with shop ownership and paid-shop check"
   assert.match(fn, /companyId: company\.id/);
   assert.match(fn, /writeAcceptedWorkToFiles/);
   assert.match(fn, /deliverAcceptedEstimateEmail/);
+});
+
+test("verbal accept: fileAcceptedWork gets company_id and the full row; ensureWorkOrder creates the WO", async () => {
+  const sql = await freshDb();
+  const shop = await seedShop(sql, "alpha");
+  const { proposalId, propertyId } = await seedProposal(sql, shop, "sent");
+  const d = deps();
+  // Stand-in for writeAcceptedWorkToFiles: reads the fields it needs and, like
+  // the real one, throws if company_id is missing (NOT NULL on jobs.company_id).
+  let filedCompany = null;
+  let completedAt = null;
+  d.deps.fileAcceptedWork = async (db, proposal) => {
+    d.calls.filedRows.push(proposal);
+    if (!proposal.company_id) throw new Error("null value in column \"company_id\" violates not-null constraint");
+    filedCompany = proposal.company_id;
+    const a = proposal.accepted_at;
+    completedAt = (a instanceof Date ? a.toISOString() : a ? String(a) : new Date().toISOString()).slice(0, 10);
+    await db`
+      insert into jobs (id, company_id, property_id, proposal_id, title, summary, completed_at)
+      values (${`job_${proposal.id}`}, ${proposal.company_id}, ${proposal.property_id}, ${proposal.id}, ${proposal.title}, ${""}, ${completedAt}::date)
+    `;
+  };
+  const r = await acceptProposalVerbalForShop(sql, { proposalId, companyId: shop, actor: "albin@example.com" }, d.deps);
+  assert.equal(filedCompany, shop);
+  assert.equal(d.calls.filedRows[0].property_id, propertyId);
+  assert.match(completedAt, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(await count(sql, "select count(*) c from jobs where proposal_id = $1", [proposalId]), 1);
+  assert.ok(r.workOrderId, "work order id returned");
+  const wo = await sql`select id, company_id from work_orders where proposal_id = ${proposalId}`;
+  assert.equal(wo.length, 1);
+  assert.equal(wo[0].id, r.workOrderId);
+  assert.equal(wo[0].company_id, shop);
+  assert.ok(r.audit);
+});
+
+test("writeAcceptedWorkToFiles handles accepted_at returned as a Date (timestamptz)", async () => {
+  const src = await readFile(join(root, "src/lib/housefile/server.ts"), "utf8");
+  const start = src.indexOf("async function writeAcceptedWorkToFiles");
+  const fn = src.slice(start, src.indexOf("\n}\n", start));
+  assert.ok(start > 0);
+  assert.match(fn, /instanceof Date/);
+  assert.doesNotMatch(fn, /\(proposal\.accepted_at \|\|[^)]*\)\.slice/);
 });
