@@ -150,12 +150,59 @@ const CHOICES = [
   },
 ] as const;
 
-type ChoiceId = (typeof CHOICES)[number]["id"];
+/**
+ * Commercial Property sits right beside Homeowner: same owner sign-up and the same
+ * Property Record, tagged commercial (with an optional company / property name).
+ */
+const COMMERCIAL_CHOICE = {
+  id: "commercial",
+  label: "Commercial Property",
+  Icon: Building2,
+  description:
+    "One Property Record for a commercial building, club, or facility: photos, jobs, warranties, a Maintenance Schedule, and the shops you already call.",
+  kicker: "For commercial properties",
+  title: "What is on the commercial file",
+  body: "The record hangs on the address. You keep it, with the company or property name on it. The shop that already worked the property stays named on it.",
+  features: [
+    {
+      name: "Property Record",
+      detail:
+        "Photos, jobs, products, and warranties live at the address — the same record a homeowner keeps, tagged Commercial.",
+    },
+    {
+      name: "Company / Property Name",
+      detail: "Name the business, club, or facility (for example Atlanta Country Club) alongside the contact person.",
+    },
+    {
+      name: "Maintenance Schedule",
+      detail:
+        "Day, week, or month — unmarked is once a year. Notes for instructions. Alerts on or off. A service-record folder for every month you keep the file.",
+    },
+    {
+      name: "Same shop",
+      detail:
+        "The crew that already worked the property stays on the file. Call them back without starting over.",
+    },
+    {
+      name: "Request Estimates",
+      detail: `Pro ($${dollars(PRO_MONTHLY)} / month) asks shops that already service this street when you want new numbers.`,
+    },
+  ],
+  price: `From $${dollars(PROPERTY_MONTHLY)} / month per property`,
+  to: "/homeowner" as const,
+  search: { type: "commercial" as const },
+  cta: "Start a Commercial Property Record",
+  event: "commercial_start",
+} as const;
+
+const ALL_CHOICES = [CHOICES[0], COMMERCIAL_CHOICE, CHOICES[1], CHOICES[2]] as const;
+
+type ChoiceId = (typeof ALL_CHOICES)[number]["id"];
 
 export function AudienceTracks() {
   const [choiceId, setChoiceId] = useState<ChoiceId | null>(null);
   const headingId = useId();
-  const choice = CHOICES.find((item) => item.id === choiceId);
+  const choice = ALL_CHOICES.find((item) => item.id === choiceId);
 
   useEffect(() => {
     if (!choiceId) return;
@@ -173,11 +220,12 @@ export function AudienceTracks() {
           Choose one
         </h2>
         <p className="mx-auto mt-3 max-w-xl text-center text-muted-foreground">
-          Homeowner, contractor, or property manager. Open a path to see what it includes.
+          Homeowner, commercial property, contractor, or property manager. Open a path to see what it
+          includes.
         </p>
 
-        <div className="mt-10 grid gap-4 sm:grid-cols-3">
-          {CHOICES.map((item) => {
+        <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {ALL_CHOICES.map((item) => {
             const selected = item.id === choiceId;
             return (
               <article
@@ -232,7 +280,11 @@ export function AudienceTracks() {
             </ul>
             <p className="mt-6 text-sm text-muted-foreground">{choice.price}</p>
             <Button asChild className="mt-4 min-h-12 bg-go px-5 text-sm text-go-foreground hover:opacity-90">
-              <Link to={choice.to} onClick={() => trackCta(choice.event)}>
+              <Link
+                to={choice.to}
+                search={"search" in choice ? choice.search : {}}
+                onClick={() => trackCta(choice.event)}
+              >
                 {choice.cta}
               </Link>
             </Button>

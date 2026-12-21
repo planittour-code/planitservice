@@ -158,7 +158,11 @@ function Login() {
       }
       return <Navigate to="/manage/open" />;
     }
-    if (next.startsWith("/home/add")) return <Navigate to="/home/add" />;
+    if (next.startsWith("/home/add")) {
+      // Keep ?type=commercial (and the rest of the add-property query) from a Commercial Property sign-up.
+      const addSearch = Object.fromEntries(new URLSearchParams(next.includes("?") ? next.slice(next.indexOf("?") + 1) : ""));
+      return <Navigate to="/home/add" search={addSearch} />;
+    }
     if (homeowner || isHouseDestination(next)) {
       return <Navigate to="/home" />;
     }

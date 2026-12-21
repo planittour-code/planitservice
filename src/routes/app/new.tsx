@@ -8,6 +8,12 @@ import { CustomWorkDialog } from "@/components/custom-work-dialog";
 import { QuoteHouseBanner, MAPLE_DEMO } from "@/components/quote-house-banner";
 import { TradeGrid } from "@/components/trade-face";
 import { QuotePreview, TakeoffForm } from "@/components/quote-takeoff";
+import {
+  OrganizationNameField,
+  PropertyTypeToggle,
+  normalizePropertyType,
+  type PropertyType,
+} from "@/components/property-type";
 import { WizardSteps } from "@/components/site-chrome";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -140,6 +146,10 @@ function NewQuote() {
   const [city, setCity] = useState(search.city ?? "");
   const [state, setState] = useState(search.state ?? "GA");
   const [zip, setZip] = useState(search.zip ?? "");
+  // Residential / Commercial tag for this Property Record.
+  const [propertyType, setPropertyType] = useState<PropertyType>("residential");
+  const [organizationName, setOrganizationName] = useState("");
+  const propertyTypeTouched = useRef(false);
   const rfpQ = useQuery({
     queryKey: ["rfp", search.rfp],
     queryFn: () => getRfpByToken({ data: search.rfp! }),
@@ -338,6 +348,10 @@ function NewQuote() {
     setHomeownerEmail(next.email);
     setHomeownerPhone(next.phone);
     if (record.propertyId) setPropertyId(record.propertyId);
+    if (record.propertyType && !propertyTypeTouched.current) {
+      setPropertyType(normalizePropertyType(record.propertyType));
+      setOrganizationName(record.organizationName ?? "");
+    }
     setStreetOpen(false);
     setClientOpen(false);
   }
@@ -376,6 +390,10 @@ function NewQuote() {
     setHomeownerName(p.homeowner_name);
     setHomeownerEmail(p.homeowner_email);
     setHomeownerPhone(p.homeowner_phone ?? "");
+    if (!propertyTypeTouched.current) {
+      setPropertyType(normalizePropertyType(p.property_type));
+      setOrganizationName(p.organization_name ?? "");
+    }
     const workFromLead = workIdFromInvite(packed.invite);
     if (workFromLead) setWorkId(workFromLead);
     const invitePhotos = packed.photos
@@ -636,6 +654,8 @@ function NewQuote() {
           workInviteToken: search.invite,
           paymentLink,
           salesEmails,
+          propertyType,
+          organizationName: propertyType === "commercial" ? organizationName : undefined,
         },
       }),
     onSuccess: (result) => {
@@ -748,6 +768,8 @@ function NewQuote() {
       name: client.name,
       email: client.email,
       phone: clean(house.homeowner_phone),
+      propertyType: normalizePropertyType(house.property_type),
+      organizationName: house.organization_name ?? null,
     };
   }
 
@@ -770,6 +792,10 @@ function NewQuote() {
     setHomeownerName(next.name);
     setHomeownerEmail(next.email);
     setHomeownerPhone(next.phone);
+    if (!propertyTypeTouched.current) {
+      setPropertyType(normalizePropertyType(existing.property_type));
+      setOrganizationName(existing.organization_name ?? "");
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per selected house
   }, [existing?.id, teamQ.isLoading, dash.isLoading]);
 
@@ -997,6 +1023,23 @@ function NewQuote() {
               <Field label="City" value={city} onChange={setCity} />
               <Field label="State" value={state} onChange={setState} />
               <Field label="ZIP" value={zip} onChange={setZip} />
+            </div>
+            {/* Residential / Commercial, with an optional company / property name for commercial. */}
+            <div className="grid gap-2 sm:grid-cols-[auto_1fr] sm:items-end">
+              <PropertyTypeToggle
+                value={propertyType}
+                onChange={(next) => {
+                  propertyTypeTouched.current = true;
+                  setPropertyType(next);
+                }}
+              />
+              {propertyType === "commercial" ? (
+                <OrganizationNameField
+                  id="quote-organization"
+                  value={organizationName}
+                  onChange={setOrganizationName}
+                />
+              ) : null}
             </div>
           </div>
           {existing && (

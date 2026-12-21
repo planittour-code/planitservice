@@ -1627,9 +1627,12 @@ export const listShopIndex = createServerFn({ method: "GET" })
       homeowner_name: string;
       homeowner_email: string;
       homeowner_phone: string | null;
+      property_type: string | null;
+      organization_name: string | null;
     }>`
       select pr.id, pr.title, pr.status, pr.created_at, pr.accepted_at, pr.property_id,
-        p.address_line, p.city, p.state, p.zip, p.homeowner_name, p.homeowner_email, p.homeowner_phone
+        p.address_line, p.city, p.state, p.zip, p.homeowner_name, p.homeowner_email, p.homeowner_phone,
+        p.property_type, p.organization_name
       from proposals pr
       join properties p on p.id = pr.property_id
       where pr.company_id = ${company.id}
@@ -1652,9 +1655,12 @@ export const listShopIndex = createServerFn({ method: "GET" })
       homeowner_name: string;
       homeowner_email: string;
       homeowner_phone: string | null;
+      property_type: string | null;
+      organization_name: string | null;
     }>`
       select j.id, j.title, j.summary, j.completed_at, j.created_at, j.property_id, j.proposal_id,
-        p.address_line, p.city, p.state, p.zip, p.homeowner_name, p.homeowner_email, p.homeowner_phone
+        p.address_line, p.city, p.state, p.zip, p.homeowner_name, p.homeowner_email, p.homeowner_phone,
+        p.property_type, p.organization_name
       from jobs j
       join properties p on p.id = j.property_id
       where j.company_id = ${company.id} and p.company_id = ${company.id}
@@ -1676,6 +1682,8 @@ export const listShopIndex = createServerFn({ method: "GET" })
       homeowner_name: row.homeowner_name,
       homeowner_email: row.homeowner_email,
       homeowner_phone: row.homeowner_phone,
+      property_type: row.property_type === "commercial" ? "commercial" : "residential",
+      organization_name: row.organization_name ?? null,
       created_at: row.created_at,
       completed_at: row.accepted_at,
     }));
@@ -1696,6 +1704,8 @@ export const listShopIndex = createServerFn({ method: "GET" })
       homeowner_name: row.homeowner_name,
       homeowner_email: row.homeowner_email,
       homeowner_phone: row.homeowner_phone,
+      property_type: row.property_type === "commercial" ? "commercial" : "residential",
+      organization_name: row.organization_name ?? null,
       created_at: row.created_at,
       completed_at: row.completed_at,
     }));
@@ -1816,10 +1826,13 @@ async function namedWorkForShop(
         homeowner_name: string;
         homeowner_email: string;
         homeowner_phone: string | null;
+        property_type: string | null;
+        organization_name: string | null;
       }
     >`
       select i.*, p.address_line, p.city, p.state, p.zip,
-        p.homeowner_name, p.homeowner_email, p.homeowner_phone
+        p.homeowner_name, p.homeowner_email, p.homeowner_phone,
+        p.property_type, p.organization_name
       from file_work_invites i
       join properties p on p.id = i.property_id
       where i.status = ${"open"} and lower(i.shop_email) = ${email}
@@ -1844,6 +1857,8 @@ async function namedWorkForShop(
         homeowner_name: row.homeowner_name,
         homeowner_email: row.homeowner_email,
         homeowner_phone: row.homeowner_phone,
+        property_type: row.property_type === "commercial" ? "commercial" : "residential",
+        organization_name: row.organization_name ?? null,
         created_at: row.created_at,
         completed_at: null,
       });
@@ -1866,6 +1881,8 @@ function clientsFromHouses(houses: PropertyListRow[]): ShopClientRow[] {
       state: house.state,
       zip: house.zip,
       invite_token: house.invite_token,
+      property_type: house.property_type === "commercial" ? "commercial" : "residential",
+      organization_name: house.organization_name ?? null,
     };
     if (!existing) {
       map.set(key, {
@@ -1877,10 +1894,16 @@ function clientsFromHouses(houses: PropertyListRow[]): ShopClientRow[] {
         jobCount: house.job_count,
         openCount: house.open_proposal_count,
         houses: [place],
+        commercial: place.property_type === "commercial",
+        organization_name: place.property_type === "commercial" ? place.organization_name : null,
       });
       continue;
     }
     existing.houses.push(place);
+    if (place.property_type === "commercial") {
+      existing.commercial = true;
+      if (!existing.organization_name) existing.organization_name = place.organization_name;
+    }
     existing.houseCount += 1;
     existing.jobCount += house.job_count;
     existing.openCount += house.open_proposal_count;
@@ -2149,6 +2172,10 @@ export type WizardInput = {
   paymentLink?: string | null;
   salesEmails?: string[];
   saveOnly?: boolean;
+  /** Residential (default) or commercial. Omitted = leave an existing house as it is. */
+  propertyType?: "residential" | "commercial";
+  /** Company / property name for a commercial property. */
+  organizationName?: string;
 };
 
 
@@ -2364,6 +2391,24 @@ export const createProposalFromWizard = createServerFn({ method: "POST" })
         `;
         property = (await sql<Property>`select * from properties where id = ${id}`)[0]!;
       }
+    }
+
+    // Residential / Commercial tag from Start a Quote.
+    if (data.propertyType === "commercial" || data.propertyType === "residential") {
+      const org = data.organizationName?.trim().slice(0, 160) || null;
+      await sql`
+        update properties
+        set property_type = ${data.propertyType},
+            organization_name = case
+              when ${data.propertyType} = ${"commercial"} then coalesce(${org}, organization_name)
+              else organization_name
+            end
+        where id = ${property.id} and company_id = ${company.id}
+      `;
+      property = { ...property, property_type: data.propertyType };
+    } else if (data.organizationName?.trim() && property.property_type === "commercial") {
+      const org = data.organizationName.trim().slice(0, 160);
+      await sql`update properties set organization_name = ${org} where id = ${property.id} and company_id = ${company.id}`;
     }
 
     const proposalId = crypto.randomUUID();
@@ -5200,6 +5245,8 @@ export const createHomeProperty = createServerFn({ method: "POST" })
       name?: string;
       email?: string;
       useAccountEmail?: boolean;
+      propertyType?: "residential" | "commercial";
+      organizationName?: string;
     }) => input,
   )
   .handler(async ({ context, data }) => {
@@ -5222,6 +5269,14 @@ export const createHomeProperty = createServerFn({ method: "POST" })
       claimedAddressMatch(row, { address_line: address, zip: data.zip }),
     );
     if (alreadyMine) {
+      if (data.propertyType === "commercial") {
+        await sql`
+          update properties
+          set property_type = ${"commercial"},
+              organization_name = coalesce(${data.organizationName?.trim().slice(0, 160) || null}, organization_name)
+          where id = ${alreadyMine.id} and homeowner_user_id = ${context.userId}
+        `;
+      }
       return { propertyId: alreadyMine.id };
     }
     assertAddressAvailable(
@@ -5245,12 +5300,14 @@ export const createHomeProperty = createServerFn({ method: "POST" })
       insert into properties (
         id, company_id, share_token, invite_token, invite_status,
         address_line, city, state, zip, homeowner_name, homeowner_email, homeowner_user_id,
-        is_primary_residence
+        is_primary_residence, property_type, organization_name
       ) values (
         ${id}, ${HOUSEHOLD_COMPANY}, ${slugToken()}, ${slugToken()}, ${"claimed"},
         ${address}, ${data.city.trim() || "—"}, ${data.state.trim() || "GA"}, ${data.zip.trim() || "—"},
         ${name}, ${email}, ${context.userId},
-        ${!hasPrimary}
+        ${!hasPrimary},
+        ${data.propertyType === "commercial" ? "commercial" : "residential"},
+        ${data.propertyType === "commercial" ? data.organizationName?.trim().slice(0, 160) || null : null}
       )
     `;
     await sql`
@@ -7959,4 +8016,54 @@ export const getInvoiceView = createServerFn({ method: "GET" })
     } catch {
       return loadInvoice(sql, { kind: "pm", userId: context.userId }, invoiceId);
     }
+  });
+
+/**
+ * One-click Residential / Commercial tag on a Property Record, with an optional
+ * Company / Property Name. The shop that keeps the record, or the homeowner /
+ * commercial owner who claimed it, can change it.
+ */
+export const updatePropertyType = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    (input: { propertyId: string; propertyType: "residential" | "commercial"; organizationName?: string | null }) =>
+      input,
+  )
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const { getSessionUser } = await import("@/lib/auth/verify.server");
+    const session = await getSessionUser();
+    const propertyId = String(data.propertyId ?? "").trim();
+    if (!propertyId) throw new Error("Property not found");
+    if (data.propertyType !== "commercial" && data.propertyType !== "residential") {
+      throw new Error("Pick Residential or Commercial.");
+    }
+    const rows = await sql<Property>`select * from properties where id = ${propertyId} limit 1`;
+    const property = rows[0];
+    if (!property) throw new Error("Property not found");
+    let allowed = property.homeowner_user_id === context.userId;
+    if (!allowed) {
+      try {
+        const company = await companyFor(sql, context.userId, session?.email);
+        allowed = company.id === property.company_id;
+      } catch {
+        allowed = false;
+      }
+    }
+    if (!allowed) throw new Error("Property not found");
+    const org =
+      data.organizationName === undefined
+        ? (property.organization_name ?? null)
+        : data.organizationName?.trim().slice(0, 160) || null;
+    await sql`
+      update properties
+      set property_type = ${data.propertyType}, organization_name = ${org}
+      where id = ${property.id}
+    `;
+    return {
+      ok: true as const,
+      propertyId: property.id,
+      propertyType: data.propertyType,
+      organizationName: org,
+    };
   });

@@ -1,8 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, Outlet, useNavigate, useParams } from "@tanstack/react-router";
 import { Folder } from "lucide-react";
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { z } from "zod";
+import {
+  CommercialBadge,
+  PropertyTypeFilterBar,
+  isCommercial,
+  matchesPropertyType,
+  propertyTypeCounts,
+  type PropertyTypeFilter,
+} from "@/components/property-type";
 import { HouseCard } from "@/components/site-chrome";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
@@ -50,15 +58,37 @@ function PropertiesPage() {
   const work = q.data?.work ?? [];
   const clients = q.data?.clients ?? [];
 
-  const filteredWork = useMemo(() => work.filter((row) => matchesHay(hayForWork(row), query)), [work, query]);
-  const filteredClients = useMemo(
+  const [typeFilter, setTypeFilter] = useState<PropertyTypeFilter>("all");
+  const searchedWork = useMemo(() => work.filter((row) => matchesHay(hayForWork(row), query)), [work, query]);
+  const searchedClients = useMemo(
     () => clients.filter((row) => matchesHay(hayForClient(row), query)),
     [clients, query],
   );
-  const filteredHouses = useMemo(
+  const searchedHouses = useMemo(
     () => houses.filter((row) => matchesHay(hayForHouse(row), query)),
     [houses, query],
   );
+  const filteredWork = useMemo(
+    () => searchedWork.filter((row) => matchesPropertyType(row, typeFilter)),
+    [searchedWork, typeFilter],
+  );
+  const filteredClients = useMemo(
+    () =>
+      searchedClients.filter((row) =>
+        typeFilter === "all" ? true : typeFilter === "commercial" ? Boolean(row.commercial) : !row.commercial,
+      ),
+    [searchedClients, typeFilter],
+  );
+  const filteredHouses = useMemo(
+    () => searchedHouses.filter((row) => matchesPropertyType(row, typeFilter)),
+    [searchedHouses, typeFilter],
+  );
+  const typeCounts =
+    view === "jobs"
+      ? propertyTypeCounts(searchedWork)
+      : view === "clients"
+        ? propertyTypeCounts(searchedClients.map((c) => ({ property_type: c.commercial ? "commercial" : "residential" })))
+        : propertyTypeCounts(searchedHouses);
 
   function setView(next: ShopView) {
     void navigate({
@@ -103,6 +133,13 @@ function PropertiesPage() {
         aria-label="Search jobs, clients, and houses"
       />
 
+      <PropertyTypeFilterBar
+        value={typeFilter}
+        onChange={setTypeFilter}
+        counts={typeCounts}
+        noun={view === "jobs" ? "jobs" : view === "clients" ? "clients" : "houses"}
+      />
+
       <div className="flex flex-wrap gap-2">
         <ViewTab
           label="Jobs"
@@ -129,11 +166,11 @@ function PropertiesPage() {
           No houses yet. Send a quote and the address, the client, and the job land here.
         </p>
       ) : view === "jobs" ? (
-        <JobsList rows={filteredWork} query={query} />
+        <JobsList rows={filteredWork} query={query} typeFilter={typeFilter} />
       ) : view === "clients" ? (
-        <ClientsList rows={filteredClients} query={query} />
+        <ClientsList rows={filteredClients} query={query} typeFilter={typeFilter} />
       ) : (
-        <HousesList rows={filteredHouses} query={query} />
+        <HousesList rows={filteredHouses} query={query} typeFilter={typeFilter} />
       )}
     </div>
   );
@@ -168,11 +205,23 @@ function ViewTab({
   );
 }
 
-function JobsList({ rows, query }: { rows: ShopWorkRow[]; query: string }) {
+function JobsList({
+  rows,
+  query,
+  typeFilter,
+}: {
+  rows: ShopWorkRow[];
+  query: string;
+  typeFilter: PropertyTypeFilter;
+}) {
   if (rows.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
-        {query.trim() ? "No jobs match that search." : "No leads, open estimates, or completed jobs yet."}
+        {typeFilter !== "all" && !query.trim()
+          ? `No ${typeFilter} jobs.`
+          : query.trim()
+            ? "No jobs match that search."
+            : "No leads, open estimates, or completed jobs yet."}
       </p>
     );
   }
@@ -326,7 +375,10 @@ function WorkRows({ rows }: { rows: ShopWorkRow[] }) {
         const body = (
           <>
             <div className="min-w-0">
-              <p className="font-medium">{row.title}</p>
+              <p className="flex flex-wrap items-center gap-2 font-medium">
+                {row.title}
+                {isCommercial(row) ? <CommercialBadge organizationName={row.organization_name} /> : null}
+              </p>
               <p className="text-sm text-muted-foreground">
                 {row.homeowner_name} · {row.address_line}
                 {row.city ? `, ${row.city}` : ""}
@@ -364,11 +416,23 @@ function WorkRows({ rows }: { rows: ShopWorkRow[] }) {
   );
 }
 
-function ClientsList({ rows, query }: { rows: ShopClientRow[]; query: string }) {
+function ClientsList({
+  rows,
+  query,
+  typeFilter,
+}: {
+  rows: ShopClientRow[];
+  query: string;
+  typeFilter: PropertyTypeFilter;
+}) {
   if (rows.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
-        {query.trim() ? "No clients match that search." : "Clients appear when a house has a name and email."}
+        {typeFilter !== "all" && !query.trim()
+          ? `No ${typeFilter} clients.`
+          : query.trim()
+            ? "No clients match that search."
+            : "Clients appear when a house has a name and email."}
       </p>
     );
   }
@@ -378,7 +442,10 @@ function ClientsList({ rows, query }: { rows: ShopClientRow[]; query: string }) 
         <li key={client.key} className="rounded-xl bg-card p-4 shadow-[var(--shadow-border)]">
           <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
             <div>
-              <p className="font-display text-lg font-medium">{client.name}</p>
+              <p className="flex flex-wrap items-center gap-2 font-display text-lg font-medium">
+                {client.name}
+                {client.commercial ? <CommercialBadge organizationName={client.organization_name} /> : null}
+              </p>
               <p className="text-sm text-muted-foreground">
                 {client.email || "No email"}
                 {client.phone ? ` · ${client.phone}` : ""}
@@ -412,11 +479,23 @@ function ClientsList({ rows, query }: { rows: ShopClientRow[]; query: string }) 
   );
 }
 
-function HousesList({ rows, query }: { rows: PropertyListRow[]; query: string }) {
+function HousesList({
+  rows,
+  query,
+  typeFilter,
+}: {
+  rows: PropertyListRow[];
+  query: string;
+  typeFilter: PropertyTypeFilter;
+}) {
   if (rows.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
-        {query.trim() ? "No houses match that search." : "No houses on file."}
+        {typeFilter !== "all" && !query.trim()
+          ? `No ${typeFilter} houses.`
+          : query.trim()
+            ? "No houses match that search."
+            : "No houses on file."}
       </p>
     );
   }
@@ -437,6 +516,8 @@ function HousesList({ rows, query }: { rows: PropertyListRow[]; query: string })
           jobCount={p.job_count}
           photoCount={p.photo_count}
           openCount={p.open_proposal_count}
+          commercial={isCommercial(p)}
+          organizationName={p.organization_name}
         />
       ))}
     </div>
@@ -461,6 +542,8 @@ function hayForWork(row: ShopWorkRow) {
     row.state,
     row.zip,
     row.status,
+    row.organization_name,
+    isCommercial(row) ? "commercial" : "residential",
   ]
     .filter(Boolean)
     .join(" ")
@@ -472,7 +555,8 @@ function hayForClient(row: ShopClientRow) {
     row.name,
     row.email,
     row.phone,
-    ...row.houses.flatMap((h) => [h.address_line, h.city, h.state, h.zip]),
+    ...row.houses.flatMap((h) => [h.address_line, h.city, h.state, h.zip, h.organization_name]),
+    row.commercial ? "commercial" : "residential",
   ]
     .filter(Boolean)
     .join(" ")
@@ -480,7 +564,7 @@ function hayForClient(row: ShopClientRow) {
 }
 
 function hayForHouse(row: PropertyListRow) {
-  return [row.address_line, row.city, row.state, row.zip, row.homeowner_name, row.homeowner_email, row.homeowner_phone]
+  return [row.address_line, row.city, row.state, row.zip, row.homeowner_name, row.homeowner_email, row.homeowner_phone, row.organization_name, isCommercial(row) ? "commercial" : "residential"]
     .filter(Boolean)
     .join(" ")
     .toLowerCase();

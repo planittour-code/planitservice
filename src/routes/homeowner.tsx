@@ -27,6 +27,7 @@ import { cn } from "@/lib/utils";
 
 const searchSchema = z.object({
   tier: z.enum(["standard", "pro"]).optional(),
+  type: z.preprocess((v) => (v === "commercial" ? "commercial" : undefined), z.literal("commercial").optional()),
 });
 
 export const Route = createFileRoute("/homeowner")({
@@ -46,6 +47,12 @@ function StartHouseRecord() {
   const navigate = useNavigate();
   const { user } = useCurrentUserState();
   const [tier, setTier] = useState<"standard" | "pro">(search.tier ?? "standard");
+  // Homeowner | Commercial Property: same account and Property Record, tagged commercial.
+  const [propertyKind, setPropertyKind] = useState<"homeowner" | "commercial">(
+    search.type === "commercial" ? "commercial" : "homeowner",
+  );
+  const [organizationName, setOrganizationName] = useState("");
+  const commercial = propertyKind === "commercial";
   const [cadence, setCadence] = useState<"monthly" | "annual">("monthly");
   const [street, setStreet] = useState("");
   const [name, setName] = useState("");
@@ -54,9 +61,14 @@ function StartHouseRecord() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const claimed = useAddressClaimed(street);
-  const next = street.trim()
-    ? `/home/add?tier=${tier}&address=${encodeURIComponent(street.trim())}`
-    : `/home/add?tier=${tier}`;
+  const commercialQuery = commercial
+    ? `&type=commercial${organizationName.trim() ? `&org=${encodeURIComponent(organizationName.trim())}` : ""}`
+    : "";
+  const next = `${
+    street.trim()
+      ? `/home/add?tier=${tier}&address=${encodeURIComponent(street.trim())}`
+      : `/home/add?tier=${tier}`
+  }${commercialQuery}`;
   const monthly = tier === "pro" ? PRO_MONTHLY : PROPERTY_MONTHLY;
   const annual = tier === "pro" ? PRO_ANNUAL : PROPERTY_ANNUAL;
   const upgradeFee = proUpgradeFee(cadence);
@@ -64,7 +76,11 @@ function StartHouseRecord() {
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (user) {
-      void navigate({ to: "/home" });
+      if (commercial) {
+        window.location.href = next;
+      } else {
+        void navigate({ to: "/home" });
+      }
       return;
     }
     setError(null);
@@ -150,7 +166,31 @@ function StartHouseRecord() {
             </div>
 
             <div id="signup" className="rounded-xl bg-card p-5 text-foreground shadow-[var(--shadow-border)] sm:p-6">
-              <p className="text-sm tracking-wide text-muted-foreground uppercase">Start a Property Record</p>
+              <div className="mb-4 grid grid-cols-2 gap-2" role="radiogroup" aria-label="Property type">
+                {(
+                  [
+                    { id: "homeowner", label: "Homeowner" },
+                    { id: "commercial", label: "Commercial Property" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={propertyKind === opt.id}
+                    className={cn(
+                      "min-h-11 rounded-md px-3 text-sm shadow-[var(--shadow-border)]",
+                      propertyKind === opt.id ? "bg-secondary text-secondary-foreground" : "bg-muted",
+                    )}
+                    onClick={() => setPropertyKind(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-sm tracking-wide text-muted-foreground uppercase">
+                {commercial ? "Start a Commercial Property Record" : "Start a Property Record"}
+              </p>
               <p className="mt-2 font-display text-3xl font-semibold tracking-tight">
                 ${dollars(cadence === "annual" ? annual : monthly)}
                 <span className="ml-2 text-lg font-sans font-normal text-muted-foreground">
@@ -241,10 +281,23 @@ function StartHouseRecord() {
               ) : null}
 
               <form className="mt-4 space-y-2" onSubmit={(e) => void onSubmit(e)}>
+                {commercial ? (
+                  <div className="space-y-1">
+                    <Label htmlFor="start-organization">Company / Property Name (optional)</Label>
+                    <Input
+                      id="start-organization"
+                      value={organizationName}
+                      onChange={(e) => setOrganizationName(e.target.value)}
+                      placeholder="Atlanta Country Club"
+                      autoComplete="organization"
+                      maxLength={160}
+                    />
+                  </div>
+                ) : null}
                 {!user && (
                   <>
                     <div className="space-y-1">
-                      <Label htmlFor="start-name">Name</Label>
+                      <Label htmlFor="start-name">{commercial ? "Contact name" : "Name"}</Label>
                       <Input
                         id="start-name"
                         value={name}
@@ -283,7 +336,7 @@ function StartHouseRecord() {
                   type="submit"
                   className="min-h-12 w-full"
                   disabled={busy}
-                  onClick={() => trackCta("homeowner_signup", { tier })}
+                  onClick={() => trackCta(commercial ? "commercial_signup" : "homeowner_signup", { tier })}
                 >
                   {busy
                     ? "Working…"

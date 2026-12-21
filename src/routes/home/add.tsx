@@ -3,6 +3,7 @@ import { createFileRoute, Navigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { z } from "zod";
 import { toast } from "sonner";
+import { OrganizationNameField, PropertyTypeToggle, type PropertyType } from "@/components/property-type";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -24,6 +25,8 @@ import { cn } from "@/lib/utils";
 const searchSchema = z.object({
   tier: z.enum(["standard", "pro"]).optional(),
   address: z.string().optional(),
+  type: z.preprocess((v) => (v === "commercial" ? "commercial" : undefined), z.literal("commercial").optional()),
+  org: z.string().optional(),
 });
 
 export const Route = createFileRoute("/home/add")({
@@ -45,6 +48,11 @@ function AddProperty() {
   const claimed = useAddressClaimed(address, zip);
   const [cadence, setCadence] = useState<"monthly" | "annual">("monthly");
   const [tier, setTier] = useState<"standard" | "pro">(search.tier ?? "standard");
+  // Commercial Property sign-up arrives with ?type=commercial and lands pre-selected.
+  const [propertyType, setPropertyType] = useState<PropertyType>(
+    search.type === "commercial" ? "commercial" : "residential",
+  );
+  const [organizationName, setOrganizationName] = useState(search.org ?? "");
   const price =
     tier === "pro"
       ? cadence === "annual"
@@ -70,6 +78,8 @@ function AddProperty() {
           tier,
           useAccountEmail,
           email: useAccountEmail ? accountEmail : email,
+          propertyType,
+          organizationName: propertyType === "commercial" ? organizationName : undefined,
         },
       });
       const checkout = await startCheckout({
@@ -110,6 +120,14 @@ function AddProperty() {
           save.mutate();
         }}
       >
+        <PropertyTypeToggle value={propertyType} onChange={setPropertyType} />
+        {propertyType === "commercial" ? (
+          <OrganizationNameField
+            id="add-organization"
+            value={organizationName}
+            onChange={setOrganizationName}
+          />
+        ) : null}
         <div className="space-y-1">
           <Label htmlFor="ad">Street</Label>
           <Input id="ad" value={address} onChange={(e) => setAddress(e.target.value)} required />
