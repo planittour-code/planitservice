@@ -9,8 +9,10 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { money, shortDate, shortDateTime } from "@/lib/housefile/format";
 import {
+  addWorker,
   createWorkOrder,
   getWorkOrderForProposal,
+  listWorkers,
   updateWorkOrder,
   updateWorkOrderStatus,
 } from "@/lib/housefile/server";
@@ -48,6 +50,152 @@ export function WorkOrderStatusLine({ workOrder }: { workOrder: WorkOrderPublicS
       <WorkOrderBadge status={workOrder.status} />
       {when ? <span>{when}</span> : null}
     </p>
+  );
+}
+
+const OTHER_EMAIL = "__other__";
+const ADD_WORKER = "__add__";
+
+/**
+ * Assignee picker: saved workers (Name (email)), the current assignee even if
+ * it isn't saved yet, "Other email" to type one, and an inline "+ Add worker"
+ * form that saves the worker to the shop and selects them right away.
+ */
+function WorkerPicker({
+  id,
+  value,
+  onChange,
+  disabled = false,
+}: {
+  id: string;
+  value: string;
+  onChange: (email: string) => void;
+  disabled?: boolean;
+}) {
+  const workersQ = useQuery({ queryKey: ["shop-workers"], queryFn: () => listWorkers() });
+  const workers = workersQ.data?.workers ?? [];
+  const ready = workersQ.data?.ready ?? true;
+  const [other, setOther] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newEmail, setNewEmail] = useState("");
+
+  const current = value.trim().toLowerCase();
+  const saved = workers.some((w) => w.email === current);
+  const unsavedCurrent = current && !saved ? current : null;
+  const showOtherInput = other || !ready || Boolean(unsavedCurrent);
+  const selectValue = other ? OTHER_EMAIL : current;
+
+  const add = useMutation({
+    mutationFn: () => addWorker({ data: { name: newName, email: newEmail } }),
+    onSuccess: (w) => {
+      toast.success(`${w.name} saved to your workers`);
+      onChange(w.email);
+      setOther(false);
+      setAdding(false);
+      setNewName("");
+      setNewEmail("");
+      void workersQ.refetch();
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not save worker"),
+  });
+  const newEmailOk = newEmail.trim() !== "" && isValidAssigneeEmail(newEmail);
+
+  return (
+    <div className="space-y-2">
+      <select
+        id={id}
+        className="flex h-9 w-full rounded-md border border-input bg-card px-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50"
+        value={selectValue}
+        disabled={disabled}
+        onChange={(e) => {
+          const v = e.target.value;
+          if (v === ADD_WORKER) {
+            setAdding(true);
+            return;
+          }
+          if (v === OTHER_EMAIL) {
+            setOther(true);
+            return;
+          }
+          setOther(false);
+          onChange(v);
+        }}
+      >
+        <option value="">Unassigned</option>
+        {workers.map((w) => (
+          <option key={w.id} value={w.email}>
+            {w.name} ({w.email})
+          </option>
+        ))}
+        {unsavedCurrent ? <option value={unsavedCurrent}>{unsavedCurrent} (not saved)</option> : null}
+        <option value={OTHER_EMAIL}>Other email…</option>
+        {!disabled && ready ? <option value={ADD_WORKER}>+ Add worker…</option> : null}
+      </select>
+      {showOtherInput ? (
+        <Input
+          aria-label="Assignee email"
+          type="email"
+          inputMode="email"
+          autoComplete="off"
+          placeholder="crew@example.com"
+          value={value}
+          disabled={disabled}
+          maxLength={254}
+          aria-invalid={!isValidAssigneeEmail(value)}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      ) : null}
+      {!disabled && !adding && ready ? (
+        <button
+          type="button"
+          className="text-xs font-medium text-primary underline underline-offset-4"
+          onClick={() => setAdding(true)}
+        >
+          + Add worker
+        </button>
+      ) : null}
+      {!ready ? (
+        <p className="text-xs text-muted-foreground">Saved workers aren’t available yet. Type the worker’s email.</p>
+      ) : null}
+      {adding && !disabled ? (
+        <div className="space-y-2 rounded-lg bg-muted/60 p-3">
+          <p className="text-xs font-semibold tracking-wide uppercase">Add worker</p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Input
+              aria-label="Worker name"
+              placeholder="Name"
+              value={newName}
+              maxLength={120}
+              onChange={(e) => setNewName(e.target.value)}
+            />
+            <Input
+              aria-label="Worker email"
+              type="email"
+              inputMode="email"
+              placeholder="worker@example.com"
+              value={newEmail}
+              maxLength={254}
+              aria-invalid={newEmail.trim() !== "" && !newEmailOk}
+              onChange={(e) => setNewEmail(e.target.value)}
+            />
+          </div>
+          <div className="flex gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={add.isPending || !newName.trim() || !newEmailOk}
+              onClick={() => add.mutate()}
+            >
+              {add.isPending ? "Saving…" : "Save worker"}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setAdding(false)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -151,20 +299,13 @@ export function WorkOrderPanel({
 
   if (!wo) {
     return (
-      <section className="rounded-xl bg-card p-4 shadow-[var(--shadow-border)]">
+      <section id="work-order" tabIndex={-1} className="scroll-mt-6 rounded-xl bg-card p-4 shadow-[var(--shadow-border)] outline-none">
         <h2 className="font-display text-lg font-medium">Work order</h2>
         <p className="text-sm text-muted-foreground">No work order on this sold estimate yet.</p>
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
           <div className="space-y-1">
-            <Label htmlFor="wo-new-assignee">Assignee email (optional)</Label>
-            <Input
-              id="wo-new-assignee"
-              type="email"
-              value={assignee}
-              maxLength={254}
-              aria-invalid={!emailOk}
-              onChange={(e) => setAssignee(e.target.value)}
-            />
+            <Label htmlFor="wo-new-assignee">Worker (optional)</Label>
+            <WorkerPicker id="wo-new-assignee" value={assignee} onChange={setAssignee} />
           </div>
           <div className="space-y-1">
             <Label htmlFor="wo-new-start">Start date</Label>
@@ -199,7 +340,7 @@ export function WorkOrderPanel({
   const total = bundle!.items.reduce((sum, i) => sum + i.qty * i.unit_price, 0);
 
   return (
-    <section className="space-y-4 rounded-xl bg-card p-4 shadow-[var(--shadow-border)]">
+    <section id="work-order" tabIndex={-1} className="scroll-mt-6 space-y-4 rounded-xl bg-card p-4 shadow-[var(--shadow-border)] outline-none">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2 className="font-display text-lg font-medium">
@@ -235,19 +376,8 @@ export function WorkOrderPanel({
         }}
       >
         <div className="space-y-1">
-          <Label htmlFor="wo-assignee">Assignee email (worker)</Label>
-          <Input
-            id="wo-assignee"
-            type="email"
-            inputMode="email"
-            autoComplete="off"
-            placeholder="crew@example.com"
-            value={assignee}
-            disabled={closed}
-            maxLength={254}
-            aria-invalid={!emailOk}
-            onChange={(e) => setAssignee(e.target.value)}
-          />
+          <Label htmlFor="wo-assignee">Worker</Label>
+          <WorkerPicker id="wo-assignee" value={assignee} onChange={setAssignee} disabled={closed} />
           {!emailOk ? <p className="text-xs text-destructive">Enter a valid email address.</p> : (
             <p className="text-xs text-muted-foreground">They get one email with the job details when assigned. Prices are included unless you turn off “Show prices”.</p>
           )}

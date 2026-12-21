@@ -5,7 +5,15 @@ import { ProposalDoc } from "@/components/proposal-doc";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { WorkOrderPanel } from "@/components/work-order-panel";
-import { approveProposal, deleteProposal, getContractorProposal, listTeam } from "@/lib/housefile/server";
+import {
+  approveProposal,
+  createWorkOrder,
+  deleteProposal,
+  duplicateProposal,
+  getContractorProposal,
+  getWorkOrderForProposal,
+  listTeam,
+} from "@/lib/housefile/server";
 
 export const Route = createFileRoute("/app/proposals/$id")({ component: ProposalPage });
 
@@ -37,6 +45,32 @@ function ProposalPage() {
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not delete"),
   });
+  const duplicate = useMutation({
+    mutationFn: () => duplicateProposal({ data: id }),
+    onSuccess: (result) => {
+      toast.success("Copied to a new draft");
+      void navigate({ to: "/app/proposals/$id", params: { id: result.id } });
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not duplicate"),
+  });
+  const openWorkOrder = useMutation({
+    mutationFn: async () => {
+      const existing = await getWorkOrderForProposal({ data: id });
+      if (!existing?.workOrder) await createWorkOrder({ data: { proposalId: id } });
+    },
+    onSuccess: async () => {
+      await q.refetch();
+      // The panel renders after the refetch; wait a tick for it to mount.
+      window.setTimeout(() => {
+        const el = document.getElementById("work-order");
+        if (!el) return;
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        const picker = el.querySelector<HTMLElement>("select, input");
+        (picker ?? el).focus({ preventScroll: true });
+      }, 150);
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not open work order"),
+  });
   if (q.isLoading) return <Skeleton className="h-64 w-full" />;
   if (!q.data) return <p className="text-destructive">Proposal not found.</p>;
   const bundle = q.data;
@@ -64,6 +98,26 @@ function ProposalPage() {
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2">
+        {(() => {
+          const sold =
+            bundle.proposal.status === "accepted" || bundle.proposal.status === "completed";
+          return (
+            <span
+              className="inline-flex"
+              title={sold ? "Assign this job to a worker" : "Available once the customer accepts this estimate"}
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant={sold ? "default" : "outline"}
+                disabled={!sold || openWorkOrder.isPending}
+                onClick={() => openWorkOrder.mutate()}
+              >
+                {openWorkOrder.isPending ? "Opening…" : "Assign Work Order"}
+              </Button>
+            </span>
+          );
+        })()}
         <Button asChild variant="ghost" size="sm">
           <Link to="/app/properties/$id" params={{ id: bundle.property.id }}>
             Property Record
@@ -76,6 +130,15 @@ function ProposalPage() {
             </a>
           </Button>
         ) : null}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={duplicate.isPending}
+          onClick={() => duplicate.mutate()}
+        >
+          {duplicate.isPending ? "Copying…" : "Duplicate as new draft"}
+        </Button>
         <Button
           type="button"
           variant="ghost"
