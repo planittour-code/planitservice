@@ -26,6 +26,9 @@ export type QuoteClientRecord = {
   name: string;
   email: string;
   phone: string;
+  /** Saved Residential / Commercial tag (shop houses only). */
+  propertyType?: "residential" | "commercial" | null;
+  organizationName?: string | null;
 };
 
 export type QuoteClientFields = {
@@ -133,6 +136,8 @@ type PropertyRow = {
   homeowner_name: string | null;
   homeowner_email: string | null;
   homeowner_phone: string | null;
+  property_type?: string | null;
+  organization_name?: string | null;
   created_at: string;
 };
 
@@ -159,7 +164,8 @@ export async function loadShopClientRecords(
   shop: ShopPeople,
 ): Promise<QuoteClientRecord[]> {
   const properties = await sql<PropertyRow>`
-    select id, address_line, city, state, zip, homeowner_name, homeowner_email, homeowner_phone, created_at
+    select id, address_line, city, state, zip, homeowner_name, homeowner_email, homeowner_phone,
+      property_type, organization_name, created_at
     from properties
     where company_id = ${companyId}
     order by created_at desc
@@ -184,6 +190,8 @@ export async function loadShopClientRecords(
       name: client.name,
       email: client.email,
       phone: clean(p.homeowner_phone),
+      propertyType: p.property_type === "commercial" ? "commercial" : "residential",
+      organizationName: p.organization_name ?? null,
     };
     seen.add(recordKey(rec));
     out.push(rec);

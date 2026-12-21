@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
   Completeness,
@@ -9,11 +9,12 @@ import {
 } from "@/components/house-panels";
 import { WarrantyList } from "@/components/warranty-panel";
 import { FileSectionNav, CONTRACTOR_SECTIONS } from "@/components/file-section-nav";
+import { PropertyTypeEditor } from "@/components/property-type";
 import { QuoteTypePicker } from "@/components/quote-type";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { getContractorProperty } from "@/lib/housefile/server";
+import { getContractorProperty, updatePropertyType } from "@/lib/housefile/server";
 
 export const Route = createFileRoute("/app/properties/$id")({ component: PropertyPage });
 
@@ -23,6 +24,17 @@ function PropertyPage() {
   const q = useQuery({
     queryKey: ["property", id],
     queryFn: () => getContractorProperty({ data: id }),
+  });
+  const queryClient = useQueryClient();
+  const saveType = useMutation({
+    mutationFn: (next: { propertyType: "residential" | "commercial"; organizationName: string | null }) =>
+      updatePropertyType({ data: { propertyId: id, ...next } }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["property", id] }),
+        queryClient.invalidateQueries({ queryKey: ["shop-index"] }),
+      ]);
+    },
   });
   if (q.isLoading) return <Skeleton className="h-64 w-full" />;
   if (!q.data) return <p className="text-destructive">House not found.</p>;
@@ -55,6 +67,11 @@ function PropertyPage() {
           {p.homeowner_email ? ` · ${p.homeowner_email}` : ""}
           {p.homeowner_phone ? ` · ${p.homeowner_phone}` : ""}
         </p>
+        <PropertyTypeEditor
+          propertyType={p.property_type}
+          organizationName={p.organization_name}
+          onSave={(next) => saveType.mutateAsync(next)}
+        />
         <div className="rounded-xl bg-card p-3 shadow-[var(--shadow-border)]">
           <QuoteTypePicker
             onPick={(workId) => {

@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { Mark, Wordmark } from "@/components/logo";
+import { CommercialBadge } from "@/components/property-type";
 import { Button } from "@/components/ui/button";
 import { UserButton } from "@/lib/auth/gates";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
@@ -415,6 +416,8 @@ export function HouseCard({
   openCount,
   footnote,
   primaryResidence,
+  commercial,
+  organizationName,
 }: {
   to: string;
   params?: Record<string, string>;
@@ -430,6 +433,8 @@ export function HouseCard({
   openCount?: number;
   footnote?: ReactNode;
   primaryResidence?: boolean;
+  commercial?: boolean;
+  organizationName?: string | null;
 }) {
   const total = FIELD_CATALOG.length;
   const pct = total ? Math.round((factCount / total) * 100) : 0;
@@ -452,6 +457,11 @@ export function HouseCard({
         <div>
           {primaryResidence ? (
             <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Primary residence</p>
+          ) : null}
+          {commercial ? (
+            <p className="mb-1">
+              <CommercialBadge organizationName={organizationName} />
+            </p>
           ) : null}
           <h2 className="font-display text-xl font-bold">{address}</h2>
           <p className="text-sm text-muted-foreground">

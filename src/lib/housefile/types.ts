@@ -63,6 +63,10 @@ export type Property = {
   homeowner_user_id: string | null;
   notes: string | null;
   is_primary_residence?: boolean;
+  /** 'residential' (default) or 'commercial'. */
+  property_type?: string | null;
+  /** Company / property name for commercial properties. */
+  organization_name?: string | null;
   created_at: string;
 };
 
@@ -263,6 +267,8 @@ export type ShopWorkRow = {
   homeowner_name: string;
   homeowner_email: string;
   homeowner_phone: string | null;
+  property_type?: string | null;
+  organization_name?: string | null;
   created_at: string;
   completed_at: string | null;
 };
@@ -299,7 +305,12 @@ export type ShopClientRow = {
     state: string;
     zip: string;
     invite_token: string;
+    property_type?: string | null;
+    organization_name?: string | null;
   }[];
+  /** True when any of this client's houses is commercial. */
+  commercial?: boolean;
+  organization_name?: string | null;
 };
 
 export type HouseCompany = {
