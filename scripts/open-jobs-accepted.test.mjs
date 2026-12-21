@@ -17,7 +17,7 @@ async function listShopIndexProposalQuery() {
   const start = src.indexOf("export const listShopIndex");
   assert.ok(start >= 0, "listShopIndex not found");
   const body = src.slice(start);
-  const m = body.match(/const proposalRows = await sql<\{[\s\S]*?\}>\`([\s\S]*?)\`;/);
+  const m = body.match(/const proposalRows = await sql<\{[\s\S]*?\}>`([\s\S]*?)`;/);
   assert.ok(m, "proposalRows query not found in listShopIndex");
   const values = [];
   const text = m[1].replace(/\$\{([^}]*)\}/g, (_, expr) => {
