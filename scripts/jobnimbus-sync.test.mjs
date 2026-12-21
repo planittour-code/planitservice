@@ -101,7 +101,16 @@ function json(body, status = 200) {
  * contacts / workorders: arrays returned by the respective searches, matched
  * loosely by which filter field the request used.
  */
-function mockJobNimbus({ emailHits = [], addressHits = [], externalHits = [], failCreate = null } = {}) {
+const SAMPLE_PRODUCTS = [
+  { jnid: "b7ha", name: "Gutter Cleaning", item_type: "material", uom: "Items", is_active: true },
+  { jnid: "1eztvx", name: "Gutters and Downspouts", item_type: "material", uom: "Items", is_active: true },
+  { jnid: "lhex7udrkl9pl40nzlb7xga", name: "Gutter Repair", item_type: "material", uom: "Items", is_active: true },
+  { jnid: "ks593x6w99gfgjbp6fdce04", name: "Caulk and Paint Fascia", item_type: "material", uom: "Items", is_active: true },
+  { jnid: "l1xhbsgsr6ibt0mzl8qumxk", name: "Paint", item_type: "material", uom: "Items", is_active: true },
+  { jnid: "mm9e6vlm525q6nq5ifnr1j", name: "additional work", item_type: "material", uom: "Items", is_active: true },
+];
+
+function mockJobNimbus({ emailHits = [], addressHits = [], externalHits = [], failCreate = null, products = SAMPLE_PRODUCTS } = {}) {
   const calls = [];
   const fetchImpl = async (url, init = {}) => {
     const u = new URL(url);
@@ -117,6 +126,11 @@ function mockJobNimbus({ emailHits = [], addressHits = [], externalHits = [], fa
     }
     if (method === "POST" && u.pathname === "/api1/contacts") {
       return json({ jnid: "contact_new", ...body });
+    }
+    if (method === "GET" && u.pathname === "/api1/v2/products") {
+      const from = Number(u.searchParams.get("from") ?? 0);
+      const size = Number(u.searchParams.get("size") ?? 100);
+      return json({ count: products.length, results: products.slice(from, from + size) });
     }
     if (method === "GET" && u.pathname === "/api1/v2/workorders") {
       return json({ count: externalHits.length, results: externalHits });
@@ -334,8 +348,10 @@ test("payload: items respect show_prices, dates, notes, and workflow type", asyn
   assert.equal(p1.date_start, Date.UTC(2026, 11, 27, 5) / 1000);
   assert.equal(p1.date_end, Date.UTC(2026, 11, 28, 5) / 1000);
   assert.deepEqual(p1.items[0], {
-    name: "Clean Gutters and Downspouts",
-    description: "Full clean",
+    jnid: "b7ha",
+    name: "Gutter Cleaning",
+    cost: 0,
+    description: "Clean Gutters and Downspouts\nFull clean",
     quantity: 3,
     price: 345,
     amount: 1035,
@@ -499,4 +515,77 @@ test("403 is reported as denied access with detail, not as a bad key", async () 
     tx((t) => jn.syncWorkOrderToJobNimbus(t, GP, wo.id, "test", { apiKey: KEY, fetchImpl: mock.fetchImpl })),
     (e) => /denied access \(403\)/.test(e.message) && !/rejected the API key/.test(e.message),
   );
+});
+
+const CATALOG = SAMPLE_PRODUCTS;
+
+test("catalog match: 'Clean Gutters and Downspouts' maps to 'Gutter Cleaning' (b7ha)", () => {
+  const m = jn.matchJobNimbusProduct("Clean Gutters and Downspouts", CATALOG);
+  assert.equal(m.jnid, "b7ha");
+  assert.equal(jn.matchJobNimbusProduct("gutter repair", CATALOG).jnid, "lhex7udrkl9pl40nzlb7xga");
+  assert.equal(jn.matchJobNimbusProduct("Repair gutters", CATALOG).jnid, "lhex7udrkl9pl40nzlb7xga");
+  assert.equal(jn.matchJobNimbusProduct("Special Chimney Cap Seal", CATALOG).jnid, "mm9e6vlm525q6nq5ifnr1j");
+  assert.equal(jn.matchJobNimbusProduct("anything", []), null);
+  // Inactive products are ignored.
+  assert.equal(jn.matchJobNimbusProduct("Gutter Repair", [{ ...CATALOG[2], is_active: false }, CATALOG[5]]).jnid, "mm9e6vlm525q6nq5ifnr1j");
+});
+
+test("catalog products are paginated and inactive/id-less products are dropped", async () => {
+  const all = Array.from({ length: 150 }, (_, i) => ({ jnid: `p${i}`, name: `Product ${i}`, is_active: true }));
+  all[3] = { jnid: "p3", name: "Old", is_active: false };
+  all[4] = { name: "No id", is_active: true };
+  const calls = [];
+  const fetchImpl = async (url) => {
+    const u = new URL(url);
+    calls.push(u.search);
+    const from = Number(u.searchParams.get("from"));
+    const size = Number(u.searchParams.get("size"));
+    return json({ count: all.length, results: all.slice(from, from + size) });
+  };
+  const list = await jn.listJobNimbusProducts(KEY, fetchImpl);
+  assert.equal(list.length, 148);
+  assert.deepEqual(calls, ["?size=100&from=0", "?size=100&from=100"]);
+  assert.ok(!list.some((p) => p.jnid === "p3" || p.name === "No id"));
+});
+
+test("sync: line items carry the catalog product jnid and keep the PlanitService title in description", async () => {
+  const { sql, tx } = await freshDb();
+  await seedCompany(sql, GP, "Gutters Plus");
+  const items = [
+    { name: "Clean Gutters and Downspouts", description: "Full clean", qty: 3, unit_price: 345 },
+    { name: "Special Chimney Cap Seal", description: null, qty: 1, unit_price: 75 },
+    { name: "Gutter Repair", description: "Fix corner", qty: 1, unit_price: 120 },
+  ];
+  const wo = await seedWorkOrder(sql, GP, { items });
+  const mock = mockJobNimbus({ emailHits: [{ jnid: "c1", email: "igor@example.org" }] });
+  await tx((t) => jn.syncWorkOrderToJobNimbus(t, GP, wo.id, "test", { apiKey: KEY, fetchImpl: mock.fetchImpl }));
+  assert.ok(mock.calls.some((c) => c.method === "GET" && c.path === "/api1/v2/products"));
+  const sent = mock.posts("/api1/v2/workorders")[0].body.items;
+  assert.equal(sent.length, 3);
+
+  assert.equal(sent[0].jnid, "b7ha");
+  assert.equal(sent[0].name, "Gutter Cleaning");
+  assert.equal(sent[0].cost, 0);
+  assert.equal(sent[0].item_type, "material");
+  assert.equal(sent[0].uom, "Items");
+  assert.equal(sent[0].description, "Clean Gutters and Downspouts\nFull clean");
+  assert.equal(sent[0].quantity, 3);
+  assert.equal(sent[0].price, 345);
+  assert.equal(sent[0].amount, 1035);
+
+  assert.equal(sent[1].jnid, "mm9e6vlm525q6nq5ifnr1j");
+  assert.equal(sent[1].name, "additional work");
+  assert.equal(sent[1].cost, 0);
+  assert.equal(sent[1].description, "Special Chimney Cap Seal");
+
+  assert.equal(sent[2].jnid, "lhex7udrkl9pl40nzlb7xga");
+  assert.equal(sent[2].name, "Gutter Repair");
+  assert.equal(sent[2].description, "Fix corner");
+  for (const it of sent) assert.ok(it.jnid, "every line item references a catalog product");
+});
+
+test("payload builder without products keeps the previous item shape", () => {
+  const mapped = jn.mapJobNimbusItems([{ name: "Clean Gutters and Downspouts", description: null, qty: 1, unit_price: 10 }], true);
+  assert.equal(mapped[0].jnid, undefined);
+  assert.equal(mapped[0].name, "Clean Gutters and Downspouts");
 });
