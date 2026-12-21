@@ -13,9 +13,16 @@ import {
   createWorkOrder,
   getWorkOrderForProposal,
   listWorkers,
+  sendWorkOrderToJobNimbus,
   updateWorkOrder,
   updateWorkOrderStatus,
 } from "@/lib/housefile/server";
+import {
+  JOBNIMBUS_TYPE_INFO,
+  JOBNIMBUS_WORK_ORDER_TYPES,
+  type JobNimbusPanelInfo,
+  type JobNimbusWorkOrderType,
+} from "@/lib/housefile/jobnimbus";
 import {
   isValidAssigneeEmail,
   nextWorkOrderStatuses,
@@ -195,6 +202,79 @@ function WorkerPicker({
           </div>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * Gutters Plus / Painting Plus only: send this work order to JobNimbus.
+ * Renders the synced badge once it has been sent, so it can't be sent twice.
+ */
+function JobNimbusSection({
+  workOrderId,
+  info,
+  onSynced,
+}: {
+  workOrderId: string;
+  info: JobNimbusPanelInfo;
+  onSynced: () => void;
+}) {
+  const [type, setType] = useState<JobNimbusWorkOrderType>(info.jobNimbusDefaultType);
+  const send = useMutation({
+    mutationFn: () => sendWorkOrderToJobNimbus({ data: { workOrderId, type } }),
+    onSuccess: (r) => {
+      const label = r.jobNimbus.number ? `WO #${r.jobNimbus.number}` : "work order";
+      toast.success(r.alreadySynced ? `Already in JobNimbus (${label})` : `Sent to JobNimbus (${label})`);
+      onSynced();
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not send to JobNimbus"),
+  });
+
+  if (!info.jobNimbusEnabled) return null;
+
+  if (info.jobNimbus) {
+    return (
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-3 text-sm">
+        <Badge variant="muted">
+          Sent to JobNimbus{info.jobNimbus.number ? ` · WO #${info.jobNimbus.number}` : ""}
+        </Badge>
+        {info.jobNimbus.synced_at ? (
+          <span className="text-muted-foreground">{shortDateTime(info.jobNimbus.synced_at)}</span>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-lg border border-border p-3">
+      <h3 className="text-sm font-semibold">JobNimbus</h3>
+      {!info.jobNimbusReady ? (
+        <p className="mt-1 text-sm text-muted-foreground">
+          Sending to JobNimbus will be available after the next production deploy.
+        </p>
+      ) : (
+        <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-end">
+          <div className="space-y-1 sm:w-56">
+            <Label htmlFor="wo-jobnimbus-type">JobNimbus work order type</Label>
+            <select
+              id="wo-jobnimbus-type"
+              className="flex h-9 w-full rounded-md border border-input bg-card px-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50"
+              value={type}
+              disabled={send.isPending}
+              onChange={(e) => setType(e.target.value as JobNimbusWorkOrderType)}
+            >
+              {JOBNIMBUS_WORK_ORDER_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {JOBNIMBUS_TYPE_INFO[t].label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <Button type="button" size="sm" disabled={send.isPending} onClick={() => send.mutate()}>
+            {send.isPending ? "Sending…" : "Send to JobNimbus"}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -431,6 +511,10 @@ export function WorkOrderPanel({
           </div>
         ) : null}
       </form>
+
+      {bundle!.jobNimbusEnabled ? (
+        <JobNimbusSection workOrderId={wo.id} info={bundle!} onSynced={refresh} />
+      ) : null}
 
       <div>
         <h3 className="text-sm font-semibold">Line items (copied from the accepted estimate)</h3>

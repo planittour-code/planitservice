@@ -16,6 +16,14 @@ import {
   type WorkOrderPublicStatus as WorkOrderPublicStatusLite,
 } from "./work-orders";
 import { addShopWorker, listShopWorkers, type ShopWorker, type ShopWorkersResult } from "./workers";
+import {
+  isJobNimbusWorkOrderType,
+  jobNimbusPanelInfo,
+  syncWorkOrderToJobNimbus,
+  type JobNimbusPanelInfo,
+  type JobNimbusSyncResult,
+  type JobNimbusWorkOrderType,
+} from "./jobnimbus";
 import { acceptProposalVerbalForShop } from "./verbal-accept";
 import {
   addInvoiceNote,
@@ -7597,13 +7605,18 @@ async function shopForWorkOrders(userId: string) {
 export const getWorkOrderForProposal = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .validator((proposalId: string) => proposalId)
-  .handler(async ({ context, data: proposalId }): Promise<WorkOrderBundle | null> => {
+  .handler(async ({ context, data: proposalId }): Promise<(WorkOrderBundle & JobNimbusPanelInfo) | null> => {
     const { sql, company } = await shopForWorkOrders(context.userId);
     const owned = await sql<{ id: string }>`
       select id from proposals where id = ${proposalId} and company_id = ${company.id} limit 1
     `;
     if (!owned[0]) throw new Error("Proposal not found");
-    return loadWorkOrderForProposal(sql, company.id, proposalId);
+    const bundle = await loadWorkOrderForProposal(sql, company.id, proposalId);
+    if (!bundle) return null;
+    // jobNimbusEnabled is false (and nothing JobNimbus is returned) for every
+    // company other than Gutters Plus / Painting Plus.
+    const jobNimbus = await jobNimbusPanelInfo(sql, company.id, bundle.workOrder, bundle.items);
+    return { ...bundle, ...jobNimbus };
   });
 
 /** Assignment email via the shop's normal sender (mail.ts). Plain info, no link. */
@@ -7685,6 +7698,27 @@ export const updateWorkOrder = createServerFn({ method: "POST" })
       notify: sendAssignmentEmail,
     });
     return { ok: true as const };
+  });
+
+/**
+ * "Send to JobNimbus" (Gutters Plus / Painting Plus only). Idempotent: a work
+ * order already linked to JobNimbus returns the existing link. The API key is
+ * read server-side only. Runs in a transaction so the row lock serializes
+ * double clicks.
+ */
+export const sendWorkOrderToJobNimbus = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { workOrderId: string; type?: string | null }) => {
+    if (!input?.workOrderId) throw new Error("Work order not found");
+    if (input.type != null && input.type !== "" && !isJobNimbusWorkOrderType(input.type)) {
+      throw new Error("Pick a valid JobNimbus work order type.");
+    }
+    return input;
+  })
+  .handler(async ({ context, data }): Promise<JobNimbusSyncResult> => {
+    const { company, actor } = await shopForWorkOrders(context.userId);
+    const type = data.type ? (data.type as JobNimbusWorkOrderType) : null;
+    return withTransaction((tx) => syncWorkOrderToJobNimbus(tx, company.id, data.workOrderId, actor, { type }));
   });
 
 // ---------------------------------------------------------------------------
