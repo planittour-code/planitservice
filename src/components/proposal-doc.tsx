@@ -34,6 +34,7 @@ import {
   paymentTermLabel,
 } from "@/lib/housefile/payment";
 import { SalesSeatPicker } from "@/components/sales-seat-picker";
+import { QuoteAcceptanceWizard } from "@/components/quote-acceptance-wizard";
 import { SoldDateMover } from "@/components/shop-schedule";
 import {
   acceptProposalPublic,
@@ -109,9 +110,18 @@ export function ProposalDoc({
   const editMode: "homeowner" | "contractor" = mode === "contractor" ? "contractor" : "homeowner";
   const showInvoice = isDrainageInvoice(proposal.title);
 
+  // Wizard #2 only while the customer can still accept (not accepted/completed, not the shop view).
+  const awaitsAcceptance =
+    mode === "homeowner" && proposal.status !== "accepted" && proposal.status !== "completed";
+  const guide = awaitsAcceptance ? (
+    <QuoteAcceptanceWizard bundle={bundle} onChanged={onChanged} />
+  ) : null;
+
   if (showInvoice) {
     return (
-      <article className="space-y-8">
+      <>
+        {guide}
+      <article id="quote-scope" className="scroll-mt-4 space-y-8">
         {mode === "contractor" ? <SentEstimateCard bundle={bundle} /> : null}
         {mode === "contractor" && !locked ? (
           <ContractorMeta bundle={bundle} onChanged={onChanged} />
@@ -123,7 +133,7 @@ export function ProposalDoc({
           </p>
         ) : null}
         {mode === "homeowner" && !locked ? (
-          <div className="space-y-3 rounded-xl bg-card p-5 shadow-[var(--shadow-border)]">
+          <div id="quote-agreement" className="scroll-mt-4 space-y-3 rounded-xl bg-card p-5 shadow-[var(--shadow-border)]">
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
                 <p className="text-sm tracking-wide text-muted-foreground uppercase">Agreement</p>
@@ -166,11 +176,14 @@ export function ProposalDoc({
           <ContractorNotesAndSend bundle={bundle} locked={locked} onChanged={onChanged} />
         ) : null}
       </article>
+      </>
     );
   }
 
   return (
-    <article className="space-y-8">
+    <>
+      {guide}
+    <article id="quote-scope" className="scroll-mt-4 space-y-8">
       {mode === "contractor" ? <SentEstimateCard bundle={bundle} /> : null}
       <header className="space-y-5">
         <div>
@@ -319,7 +332,7 @@ export function ProposalDoc({
       )}
 
       {mode === "homeowner" && (
-        <div className="space-y-3 rounded-xl bg-card p-5 shadow-[var(--shadow-border)]">
+        <div id="quote-agreement" className="scroll-mt-4 space-y-3 rounded-xl bg-card p-5 shadow-[var(--shadow-border)]">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <p className="text-sm tracking-wide text-muted-foreground uppercase">Agreement</p>
@@ -413,6 +426,7 @@ export function ProposalDoc({
         </section>
       ) : null}
     </article>
+    </>
   );
 }
 

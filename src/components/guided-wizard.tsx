@@ -43,7 +43,7 @@ export function WizardProgress({
       </div>
       <div
         role="progressbar"
-        aria-label="Setup progress"
+        aria-label="Wizard progress"
         aria-valuemin={1}
         aria-valuemax={total}
         aria-valuenow={safe + 1}
@@ -257,9 +257,7 @@ export function WizardNav({
           className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:pointer-events-none disabled:opacity-50"
         >
           {nextLabel}
-          {nextType === "button" || nextLabel === "Next" ? (
-            <ArrowRight className="size-4" aria-hidden />
-          ) : null}
+          {nextLabel === "Next" ? <ArrowRight className="size-4" aria-hidden /> : null}
         </button>
       </div>
     </div>
