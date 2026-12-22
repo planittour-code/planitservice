@@ -631,6 +631,7 @@ function TeamSection() {
   const queryClient = useQueryClient();
   const q = useQuery({ queryKey: ["team"], queryFn: () => listTeam() });
   const [email, setEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState<"sales" | "owner">("sales");
   const [needSeat, setNeedSeat] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editEmail, setEditEmail] = useState("");
@@ -659,18 +660,27 @@ function TeamSection() {
   }, [sessionId, queryClient]);
 
   const add = useMutation({
-    mutationFn: () => addTeamMember({ data: { email, role: "sales" } }),
+    mutationFn: () => addTeamMember({ data: { email, role: inviteRole } }),
     onSuccess: (res) => {
       if (res.needSeat) {
         setNeedSeat(true);
         return;
       }
+      const who = email.trim().toLowerCase();
       toast.success(
-        res.already
-          ? "They already have a seat"
-          : res.emailed
-            ? "Welcome email sent. They can log in from that email."
-            : "They can sign in with that email",
+        res.upgraded
+          ? `${who} is now a Co-Owner with full access.`
+          : res.already
+            ? res.memberRole === "owner"
+              ? "They are already an owner on this shop."
+              : "They already have a seat"
+            : res.memberRole === "owner"
+              ? res.emailed
+                ? "Co-Owner invite sent. They get full access when they sign in."
+                : "Co-Owner added. They get full access when they sign in with that email."
+              : res.emailed
+                ? "Welcome email sent. They can log in from that email."
+                : "They can sign in with that email",
       );
       setEmail("");
       void q.refetch();
@@ -703,13 +713,30 @@ function TeamSection() {
   });
   const remove = useMutation({
     mutationFn: (memberId: string) => removeTeamMember({ data: { memberId } }),
-    onSuccess: () => {
-      toast.success("Seat is free. You can invite someone else.");
+    onSuccess: (res) => {
+      toast.success(
+        res.memberRole === "owner"
+          ? "Co-Owner removed from this shop."
+          : "Seat is free. You can invite someone else.",
+      );
       setEditingId(null);
       setNeedSeat(false);
       void q.refetch();
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not remove"),
+  });
+  const promote = useMutation({
+    mutationFn: (memberEmail: string) =>
+      addTeamMember({ data: { email: memberEmail, role: "owner" } }),
+    onSuccess: (res, memberEmail) => {
+      toast.success(
+        res.upgraded
+          ? `${memberEmail} is now a Co-Owner with full access.${res.emailed ? " Invite sent." : ""}`
+          : "They are already an owner on this shop.",
+      );
+      void q.refetch();
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not make Co-Owner"),
   });
   const extra = useMutation({
     mutationFn: () =>
@@ -736,7 +763,7 @@ function TeamSection() {
   return (
     <section className="space-y-2 border-t border-border pt-4">
       <div>
-        <h2 className="font-display text-lg font-medium tracking-tight">Sales team</h2>
+        <h2 className="font-display text-lg font-medium tracking-tight">Team</h2>
         <p className="text-sm font-medium">{seatAssignedCopy(salesCount, cap)}</p>
         <p className="text-sm text-muted-foreground">
           ${dollars(SEAT_MONTHLY)}/month per sales seat. Each salesperson gets a copy of the
@@ -750,14 +777,36 @@ function TeamSection() {
           const sales = m.role === "sales";
           const pending = sales && !m.user_id;
           const editing = editingId === m.id;
+          const viewerUserId = q.data?.viewerUserId;
+          const viewerEmail = q.data?.viewerEmail ?? "";
+          const isSelf =
+            (m.user_id != null && m.user_id === viewerUserId) ||
+            (viewerEmail !== "" && m.email.trim().toLowerCase() === viewerEmail);
+          const isPrimaryOwner =
+            m.role === "owner" &&
+            (m.id.startsWith("owner-") ||
+              (m.user_id != null && m.user_id === q.data?.primaryOwnerUserId));
+          const coOwner = m.role === "owner" && !isPrimaryOwner;
+          const pendingOwner = coOwner && !m.user_id;
+          const roleLabel = isPrimaryOwner
+            ? isSelf
+              ? "Owner (you)"
+              : "Owner"
+            : coOwner
+              ? pendingOwner
+                ? "Owner · invite not claimed"
+                : isSelf
+                  ? "Owner (you) · full access"
+                  : "Owner · full access"
+              : pending
+                ? "Sales · invite not claimed"
+                : "Sales";
           return (
             <li key={m.id} className="space-y-2 px-4 py-2 text-sm">
               <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
                 <div>
                   <p>{m.email}</p>
-                  <p className="text-muted-foreground">
-                    {m.role === "owner" ? "Owner" : pending ? "Sales · invite not claimed" : "Sales"}
-                  </p>
+                  <p className="text-muted-foreground">{roleLabel}</p>
                 </div>
                 {owner && sales ? (
                   <div className="flex flex-wrap gap-1">
@@ -782,6 +831,24 @@ function TeamSection() {
                     <Button
                       type="button"
                       variant="outline"
+                      disabled={promote.isPending}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Make ${m.email} a Co-Owner? They will get full access to Settings, Price Book, Leads, Campaigns, Team, Jobs, and Proposals, and their sales seat becomes free.`,
+                          )
+                        ) {
+                          promote.mutate(m.email);
+                        }
+                      }}
+                    >
+                      {promote.isPending && promote.variables === m.email
+                        ? "Updating…"
+                        : "Make Co-Owner"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
                       disabled={remove.isPending}
                       onClick={() => {
                         if (
@@ -794,6 +861,37 @@ function TeamSection() {
                       }}
                     >
                       {remove.isPending && remove.variables === m.id ? "Removing…" : "Free seat"}
+                    </Button>
+                  </div>
+                ) : owner && coOwner && !isSelf ? (
+                  <div className="flex flex-wrap gap-1">
+                    {pendingOwner ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={resend.isPending}
+                        onClick={() => resend.mutate(m.id)}
+                      >
+                        {resend.isPending && resend.variables === m.id
+                          ? "Sending…"
+                          : "Resend invite"}
+                      </Button>
+                    ) : null}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={remove.isPending}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Remove ${m.email} as a Co-Owner of this shop? They will lose access.`,
+                          )
+                        ) {
+                          remove.mutate(m.id);
+                        }
+                      }}
+                    >
+                      {remove.isPending && remove.variables === m.id ? "Removing…" : "Remove"}
                     </Button>
                   </div>
                 ) : null}
@@ -821,36 +919,82 @@ function TeamSection() {
           );
         })}
       </ul>
-      {owner && outOfSeats ? (
-        <div className="space-y-2 rounded-xl bg-card p-4 shadow-[var(--shadow-border)]">
-          <p className="font-medium">{seatAssignedCopy(salesCount, cap)}</p>
-          <p className="text-sm text-muted-foreground">
-            Pay ${dollars(SEAT_MONTHLY)}/month for one more seat, then add their email. Card details
-            stay on Stripe. Free a seat above to reuse one you already pay for.
-          </p>
-          <Button type="button" disabled={extra.isPending} onClick={() => extra.mutate()}>
-            {extra.isPending ? "Opening…" : `Add a $${dollars(SEAT_MONTHLY)} sales seat`}
-          </Button>
+      {owner ? (
+        <div className="space-y-2">
+          <fieldset className="space-y-1">
+            <legend className="text-sm font-medium">Role</legend>
+            <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Invite role">
+              {(
+                [
+                  ["sales", "Sales"],
+                  ["owner", "Owner (full access)"],
+                ] as const
+              ).map(([value, label]) => (
+                <label
+                  key={value}
+                  className={cn(
+                    "flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm",
+                    inviteRole === value
+                      ? "border-primary bg-card font-medium"
+                      : "border-border text-muted-foreground",
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="team-invite-role"
+                    value={value}
+                    checked={inviteRole === value}
+                    onChange={() => setInviteRole(value)}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+            <p className="text-sm text-muted-foreground">
+              {inviteRole === "owner"
+                ? "Owner: full access to Settings, Price Book, Leads, Campaigns, Team, Jobs, and Proposals. Does not use a paid sales seat."
+                : "Sales: quotes and jobs only, on their own contractor page. Uses a paid sales seat."}
+            </p>
+          </fieldset>
+          {inviteRole === "sales" && outOfSeats ? (
+            <div className="space-y-2 rounded-xl bg-card p-4 shadow-[var(--shadow-border)]">
+              <p className="font-medium">{seatAssignedCopy(salesCount, cap)}</p>
+              <p className="text-sm text-muted-foreground">
+                Pay ${dollars(SEAT_MONTHLY)}/month for one more seat, then add their email. Card
+                details stay on Stripe. Free a seat above to reuse one you already pay for. You can
+                still invite an Owner (full access) without buying a seat.
+              </p>
+              <Button type="button" disabled={extra.isPending} onClick={() => extra.mutate()}>
+                {extra.isPending ? "Opening…" : `Add a $${dollars(SEAT_MONTHLY)} sales seat`}
+              </Button>
+            </div>
+          ) : (
+            <form
+              className="flex flex-col gap-2 sm:flex-row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                add.mutate();
+              }}
+            >
+              <Input
+                type="email"
+                placeholder={
+                  inviteRole === "owner" ? "co-owner@theshop.com" : "salesperson@theshop.com"
+                }
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                required
+              />
+              <Button type="submit" disabled={add.isPending || !email.trim()}>
+                {add.isPending
+                  ? "Adding…"
+                  : inviteRole === "owner"
+                    ? "Invite Co-Owner"
+                    : "Add salesperson"}
+              </Button>
+            </form>
+          )}
         </div>
-      ) : owner ? (
-        <form
-          className="flex flex-col gap-2 sm:flex-row"
-          onSubmit={(e) => {
-            e.preventDefault();
-            add.mutate();
-          }}
-        >
-          <Input
-            type="email"
-            placeholder="salesperson@theshop.com"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            required
-          />
-          <Button type="submit" disabled={add.isPending || !email.trim()}>
-            {add.isPending ? "Adding…" : "Add salesperson"}
-          </Button>
-        </form>
       ) : null}
     </section>
   );
