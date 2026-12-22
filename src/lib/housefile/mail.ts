@@ -19,12 +19,20 @@ function publicUrl(path: string) {
 export async function deliverSalesWelcomeEmail(input: {
   to: string;
   shopName: string;
+  /** "owner" sends the Co-Owner (full access) copy; default keeps the sales seat copy. */
+  role?: "owner" | "sales";
 }) {
+  const loginUrl = publicUrl(`/login?email=${encodeURIComponent(input.to)}&next=/app&role=contractor`);
+  if (input.role === "owner") {
+    const { sendOwnerWelcomeEmail } = await import("@/lib/auth/mail.server");
+    await sendOwnerWelcomeEmail({ to: input.to, shopName: input.shopName, loginUrl });
+    return;
+  }
   const { sendSalesWelcomeEmail } = await import("@/lib/auth/mail.server");
   await sendSalesWelcomeEmail({
     to: input.to,
     shopName: input.shopName,
-    loginUrl: publicUrl(`/login?email=${encodeURIComponent(input.to)}&next=/app&role=contractor`),
+    loginUrl,
   });
 }
 

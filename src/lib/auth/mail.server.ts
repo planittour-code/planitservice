@@ -112,6 +112,35 @@ export async function sendSalesWelcomeEmail(data: {
   await sendResendEmail({ to: data.to, subject, text, html, replyTo: LEGAL_EMAIL });
 }
 
+export async function sendOwnerWelcomeEmail(data: {
+  to: string;
+  shopName: string;
+  loginUrl: string;
+}) {
+  const shop = data.shopName.trim() || "the shop";
+  const first = data.to.split("@")[0] || "there";
+  const subject = `Welcome to ${shop} — you're a Co-Owner`;
+  const text = [
+    `Hi ${first},`,
+    "",
+    `You've been added as a Co-Owner of ${shop} on ${LEGAL_NAME}. You have full owner access: Settings, Price Book, Leads, Campaigns, Team, Jobs, and Proposals.`,
+    "",
+    `Open this link with the email the shop invited: ${data.loginUrl}`,
+    "",
+    "If you do not have a password yet, create one on that page. If you already have an account, sign in.",
+    "",
+    shop,
+    LEGAL_NAME,
+    LEGAL_SITE,
+  ].join("\n");
+  const html = `<p>Hi ${escapeHtml(first)},</p>
+<p>You've been added as a Co-Owner of ${escapeHtml(shop)} on ${escapeHtml(LEGAL_NAME)}. You have full owner access: Settings, Price Book, Leads, Campaigns, Team, Jobs, and Proposals.</p>
+<p><a href="${escapeHtml(data.loginUrl)}">Open ${escapeHtml(shop)}</a></p>
+<p>If you do not have a password yet, create one on that page. If you already have an account, sign in.</p>
+<p>${escapeHtml(shop)}<br>${escapeHtml(LEGAL_NAME)}<br>${escapeHtml(LEGAL_SITE)}</p>`;
+  await sendResendEmail({ to: data.to, subject, text, html, replyTo: LEGAL_EMAIL });
+}
+
 export async function sendPasswordResetEmail(data: {
   user: { email: string; name?: string | null };
   url: string;

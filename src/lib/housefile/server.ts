@@ -17,6 +17,12 @@ import {
 } from "./work-orders";
 import { addShopWorker, listShopWorkers, type ShopWorker, type ShopWorkersResult } from "./workers";
 import {
+  addTeamMemberRecord,
+  normalizeTeamRole,
+  removeTeamMemberRecord,
+  teamMemberForResend,
+} from "./team";
+import {
   isJobNimbusEnabledCompany,
   isJobNimbusWorkOrderType,
   jobNimbusPanelInfo,
@@ -4319,6 +4325,9 @@ export const listTeam = createServerFn({ method: "GET" })
     const salesCount = members.filter((m) => m.role === "sales").length;
     return {
       role,
+      viewerUserId: context.userId,
+      viewerEmail: (session?.email ?? "").trim().toLowerCase(),
+      primaryOwnerUserId: company.user_id,
       members,
       extraSeats: num(company.extra_seats),
       seatCap: num(company.extra_seats),
@@ -4328,7 +4337,7 @@ export const listTeam = createServerFn({ method: "GET" })
 
 export const addTeamMember = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator((input: { email: string; role: ShopRole }) => input)
+  .validator((input: { email: string; role?: ShopRole }) => input)
   .handler(async ({ context, data }) => {
     const sql = await getSql();
     const { getSessionUser } = await import("@/lib/auth/verify.server");
@@ -4337,29 +4346,43 @@ export const addTeamMember = createServerFn({ method: "POST" })
     if (role !== "owner") throw new Error("Only the owner can add the sales team.");
     const email = data.email.trim().toLowerCase();
     if (!email.includes("@")) throw new Error("Need a real email");
-    const existing = await sql<{ id: string; user_id: string | null; role: string }>`
-      select id, user_id, role from company_members
-      where company_id = ${company.id} and lower(email) = ${email}
-      limit 1
-    `;
-    if (existing[0]?.role === "sales" || existing[0]?.role === "owner") {
-      return { ok: true as const, already: true as const, needSeat: false as const, emailed: false as const };
+    const inviteRole = normalizeTeamRole(data.role);
+    // Co-Owners (role "owner") never use a paid sales seat; only "sales" is capped.
+    const result = await addTeamMemberRecord(sql, company, { email, role: inviteRole });
+    if (!result.ok) {
+      return {
+        ok: false as const,
+        already: false as const,
+        needSeat: true as const,
+        emailed: false as const,
+        upgraded: false as const,
+        memberRole: "sales" as ShopRole,
+      };
     }
-    const sales = await sql<{ c: number }>`
-      select count(*)::int as c from company_members where company_id = ${company.id} and role = ${"sales"}
-    `;
-    if (num(sales[0]?.c) >= num(company.extra_seats)) {
-      return { ok: false as const, already: false as const, needSeat: true as const, emailed: false as const };
+    if (result.status === "already") {
+      return {
+        ok: true as const,
+        already: true as const,
+        needSeat: false as const,
+        emailed: false as const,
+        upgraded: false as const,
+        memberRole: result.memberRole,
+      };
     }
-    const userId = await userIdForEmail(sql, email);
-    await sql`
-      insert into company_members (id, company_id, user_id, email, role)
-      values (${crypto.randomUUID()}, ${company.id}, ${userId}, ${email}, ${"sales"})
-      on conflict (company_id, email) do update set role = ${"sales"}, user_id = coalesce(excluded.user_id, company_members.user_id)
-    `;
-    if (userId) await copyOwnerCatalogToSales(sql, company.id, userId);
-    const emailed = await sendSalesInvite(email, company.name);
-    return { ok: true as const, already: false as const, needSeat: false as const, emailed };
+    if (result.memberRole === "sales" && result.userId) {
+      await copyOwnerCatalogToSales(sql, company.id, result.userId);
+    }
+    const emailed = result.sendInvite
+      ? await sendTeamInvite(email, company.name, result.memberRole)
+      : false;
+    return {
+      ok: true as const,
+      already: false as const,
+      needSeat: false as const,
+      emailed,
+      upgraded: result.status === "upgraded",
+      memberRole: result.memberRole,
+    };
   });
 
 async function requireOwnedSalesMember(
@@ -4377,12 +4400,16 @@ async function requireOwnedSalesMember(
 }
 
 async function sendSalesInvite(email: string, shopName: string): Promise<boolean> {
+  return sendTeamInvite(email, shopName, "sales");
+}
+
+async function sendTeamInvite(email: string, shopName: string, role: ShopRole): Promise<boolean> {
   try {
     const { deliverSalesWelcomeEmail } = await import("./mail");
-    await deliverSalesWelcomeEmail({ to: email, shopName });
+    await deliverSalesWelcomeEmail({ to: email, shopName, role });
     return true;
   } catch (err) {
-    console.error("[mail] sales welcome failed", err);
+    console.error("[mail] team invite failed", err);
     return false;
   }
 }
@@ -4395,9 +4422,10 @@ export const resendTeamInvite = createServerFn({ method: "POST" })
     const { getSessionUser } = await import("@/lib/auth/verify.server");
     const session = await getSessionUser();
     const { company, role } = await requirePaidShop(sql, context.userId, session?.email);
-    if (role !== "owner") throw new Error("Only the owner can resend sales invites.");
-    const member = await requireOwnedSalesMember(sql, company.id, data.memberId);
-    const emailed = await sendSalesInvite(member.email, company.name);
+    if (role !== "owner") throw new Error("Only the owner can resend invites.");
+    // Sales seats (claimed or not, as before) or an unclaimed Co-Owner invite.
+    const member = await teamMemberForResend(sql, company, data.memberId);
+    const emailed = await sendTeamInvite(member.email, company.name, member.memberRole);
     if (!emailed) throw new Error("The invite did not send. Try again.");
     return { ok: true as const, emailed: true as const };
   });
@@ -4444,12 +4472,14 @@ export const removeTeamMember = createServerFn({ method: "POST" })
     const session = await getSessionUser();
     const { company, role } = await requirePaidShop(sql, context.userId, session?.email);
     if (role !== "owner") throw new Error("Only the owner can remove a sales seat.");
-    const member = await requireOwnedSalesMember(sql, company.id, data.memberId);
-    await sql`
-      delete from company_members
-      where id = ${member.id} and company_id = ${company.id} and role = ${"sales"}
-    `;
-    return { ok: true as const };
+    // Sales seats or Co-Owners; never yourself, the shop creator, or the last owner.
+    const removed = await removeTeamMemberRecord(
+      sql,
+      company,
+      { userId: context.userId, email: session?.email },
+      data.memberId,
+    );
+    return { ok: true as const, memberRole: removed.memberRole };
   });
 
 export const approveProposal = createServerFn({ method: "POST" })
