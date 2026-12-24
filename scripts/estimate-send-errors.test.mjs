@@ -53,7 +53,7 @@ test("thrown send error includes HTTP status and truncated body, never the key",
 
 test("re-sending an already-sent proposal is allowed with the resend flag", () => {
   assert.doesNotThrow(() => guard.assertEstimateSendable("sent", true));
-  assert.throws(() => guard.assertEstimateSendable("sent", false), /Re-send estimate/);
+  assert.throws(() => guard.assertEstimateSendable("sent", false), /Send proofed final copy again/);
   assert.throws(() => guard.assertEstimateSendable("pending", true), /approve/);
   assert.doesNotThrow(() => guard.assertEstimateSendable("draft", false));
   assert.deepEqual(guard.parseEstimateSendInput({ proposalId: "p1", resend: true, attemptId: "attempt-0001" }), {
@@ -126,5 +126,5 @@ test("server wiring: catch logs message+stack and status calls use the safe help
   const mail = readFileSync(join(root, "src/lib/auth/mail.server.ts"), "utf8");
   assert.doesNotMatch(mail, /fetch\(`https:\/\/api\.resend\.com\/emails(\/\$|\?)/);
   const doc = readFileSync(join(root, "src/components/proposal-doc.tsx"), "utf8");
-  assert.match(doc, /Re-send estimate/);
+  assert.match(doc, /Send proofed final copy again/);
 });

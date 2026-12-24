@@ -5,6 +5,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { StreetView } from "@/components/street-view";
 import { uploadedPhotos } from "@/lib/housefile/live-map-gallery";
+import { isLinePhoto, photoCategoryLabel } from "@/lib/housefile/proposal-media";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -234,6 +235,8 @@ export function PhotoGrid({
 
   // Uploaded photos only. The live address map is shown first and is never a saved photo.
   const photos = uploadedPhotos(file.photos);
+  // Proposal line photos stay on file, but the section thumbnail prefers a house photo.
+  const sectionPhoto = photos.find((p) => !isLinePhoto(p)) ?? photos[0];
   const address = file.property;
   const hasLiveMap = Boolean(address.address_line?.trim());
   const thumbs = photos.slice(0, 5);
@@ -241,7 +244,7 @@ export function PhotoGrid({
     <RecordSection
       title="Photos"
       blurb="Start here. Add elevations, rooms, and equipment tags. These stay with the address."
-      photo={photos[0]?.src ?? CATEGORY_PHOTO.house}
+      photo={sectionPhoto?.src ?? CATEGORY_PHOTO.house}
       countLabel={`${photos.length} on file`}
       chips={
         thumbs.length ? (
@@ -284,11 +287,11 @@ export function PhotoGrid({
         ) : null}
         {photos.map((p, i) => (
           <figure key={p.id} data-photo-position={hasLiveMap ? i + 2 : i + 1} className="overflow-hidden rounded-lg bg-card shadow-[var(--shadow-border)]">
-            <img src={p.src} alt={p.caption || p.category} className="aspect-[4/3] w-full object-cover" />
+            <img src={p.src} alt={p.caption || photoCategoryLabel(p.category)} className="aspect-[4/3] w-full object-cover" />
             <figcaption className="space-y-1 px-2 py-1.5">
               <div className="flex items-start justify-between gap-2">
                 <span className="text-xs text-foreground">{p.caption || "Untitled"}</span>
-                <Badge variant="muted">{p.category}</Badge>
+                <Badge variant="muted">{photoCategoryLabel(p.category)}</Badge>
               </div>
               {mode === "homeowner" && token ? (
                 <Button
