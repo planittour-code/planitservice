@@ -50,12 +50,12 @@ export const WORK_CATEGORY_BY_ID: Record<WorkCategoryId, WorkCategory> = Object.
 
 const VALID_CATEGORY_IDS = new Set<string>(WORK_CATEGORIES.map((c) => c.id));
 
-/** Prefix stored in price_book.trade when a shop manually reassigns a row's work category (zero-migration). */
+/**
+ * Legacy marker an earlier draft of this branch wrote into price_book.trade ("cat:<id>").
+ * Nothing writes it any more; it is only decoded so such a value is never shown,
+ * copied into a line description or category, or used for a source label.
+ */
 export const WORK_CATEGORY_TRADE_PREFIX = "cat:";
-
-export function encodeCategoryTrade(categoryId: WorkCategoryId): string {
-  return `${WORK_CATEGORY_TRADE_PREFIX}${categoryId}`;
-}
 
 export function decodeCategoryTrade(trade?: string | null): WorkCategoryId | null {
   if (!trade) return null;
@@ -65,6 +65,40 @@ export function decodeCategoryTrade(trade?: string | null): WorkCategoryId | nul
     if (VALID_CATEGORY_IDS.has(id)) return id as WorkCategoryId;
   }
   return null;
+}
+
+/** True when trade holds a legacy "cat:" category marker instead of a real trade. */
+export function isCategoryMarkerTrade(trade?: string | null): boolean {
+  return (trade ?? "").trim().toLowerCase().startsWith(WORK_CATEGORY_TRADE_PREFIX);
+}
+
+/**
+ * The real trade value: a legacy "cat:<id>" marker is decoded to its category id
+ * ("cat:gutters" -> "gutters"); any other value is returned unchanged.
+ */
+export function plainTrade(trade?: string | null): string {
+  const raw = (trade ?? "").trim();
+  if (!isCategoryMarkerTrade(raw)) return raw;
+  return raw.slice(WORK_CATEGORY_TRADE_PREFIX.length).trim().toLowerCase();
+}
+
+/**
+ * Trade to store on a product save. A "cat:" marker is never written: an update keeps
+ * the row's stored trade (decoded if it was itself a marker), and a new product gets
+ * the normal trade for its slot.
+ */
+export function tradeForSave(input: {
+  incoming: string;
+  existingTrade?: string | null;
+  slotTrade: string;
+}): string {
+  const incoming = input.incoming.trim();
+  if (!isCategoryMarkerTrade(incoming)) return incoming;
+  if (input.existingTrade !== undefined && input.existingTrade !== null) {
+    const kept = plainTrade(input.existingTrade);
+    if (kept) return kept;
+  }
+  return input.slotTrade;
 }
 
 export function workCategoryLabel(id: WorkCategoryId): string {
@@ -130,7 +164,7 @@ export function priceBookSource(item: Pick<PriceBookItem, "sku" | "manufacturer"
   if (sku === "painting-plus" || sku.startsWith("painting-plus") || mfg.includes("painting-plus")) {
     return "Painting Plus";
   }
-  if (sku.startsWith("jn:") && (item.trade === "gutters" || item.slot === "gutter")) {
+  if (sku.startsWith("jn:") && (plainTrade(item.trade) === "gutters" || item.slot === "gutter")) {
     return "Gutters Plus";
   }
   if (sku.startsWith("jn:")) {
@@ -241,7 +275,7 @@ export function classifyProductName(
     hint?.source === "Gutters Plus" ||
     hint?.slot === "gutter" ||
     hint?.slot === "gutter_guard" ||
-    hint?.trade === "gutters";
+    plainTrade(hint?.trade) === "gutters";
 
   if (isGuttersSource) {
     // Gutters Plus rules (CMO classify.py gp())
@@ -395,7 +429,7 @@ export function classifyProductName(
 }
 
 function tradeFallbackCategory(trade?: string | null): WorkCategoryId | null {
-  const t = (trade ?? "").trim().toLowerCase();
+  const t = plainTrade(trade).toLowerCase();
   switch (t) {
     case "gutters":
     case "gutter":
@@ -429,7 +463,7 @@ function tradeFallbackCategory(trade?: string | null): WorkCategoryId | null {
 
 /**
  * Resolves the shared work category for any price_book row.
- * 1. Explicit shop reassignment (price_book.trade = "cat:<id>") always wins.
+ * 1. A legacy "cat:<id>" marker in trade (never written now) is still honoured as the category.
  * 2. Name-based rules place items by work type regardless of Painting Plus / Gutters Plus source.
  * 3. Non-import rows without a name match fall back to their trade; everything else -> General / Other.
  */
@@ -442,7 +476,7 @@ export function workCategoryForItem(
   const source = priceBookSource(item);
   const byName = classifyProductName(item.product_name, {
     source,
-    trade: item.trade,
+    trade: plainTrade(item.trade),
     slot: item.slot,
   });
   if (byName !== "general") return byName;

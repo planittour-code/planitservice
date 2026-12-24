@@ -1,4 +1,5 @@
 import { bookLabel, productInvoiceDescription, type BookSlotId, type PriceBookItem } from "./book";
+import { plainTrade } from "./catalog";
 import { num } from "./format";
 import { parseKitPhotos } from "./kits";
 import type { QuoteLine } from "./quote";
@@ -647,7 +648,7 @@ export function catalogLinesFromBook(book: PriceBookItem[]): CatalogLine[] {
     seen.add(key);
     unique.push({
       name,
-      description: productInvoiceDescription(item) || [item.trade, item.warranty_terms].filter(Boolean).join(" · "),
+      description: productInvoiceDescription(item) || [plainTrade(item.trade), item.warranty_terms].filter(Boolean).join(" · "),
       qty: "",
       unit: item.unit,
       slot: item.slot,
@@ -722,7 +723,7 @@ export function toQuoteLines(lines: EstimateLine[], book: PriceBookItem[]): Quot
       unit_price: num(line.price),
       optional: Boolean(line.optionId),
       included: num(line.qty) > 0 && String(line.price).trim() !== "",
-      category: item?.trade || "quote",
+      category: (item ? plainTrade(item.trade) : "") || "quote",
       manufacturer: item?.manufacturer ?? null,
       product_name: item?.product_name ?? null,
       sku: item?.sku ?? null,

@@ -1,6 +1,6 @@
 import { num } from "./format";
 import type { QuoteLine } from "./quote";
-import { cleanDisplayManufacturer, cleanDisplayName, cleanDisplaySku } from "./catalog";
+import { cleanDisplayManufacturer, cleanDisplayName, cleanDisplaySku, plainTrade } from "./catalog";
 
 export type BookSlotId =
   | "interior_paint"
@@ -153,6 +153,8 @@ export function bookLabel(item: PriceBookItem) {
 export function hydrateBook(row: PriceBookItem): PriceBookItem {
   return {
     ...row,
+    // Defense in depth: a legacy "cat:<id>" marker is decoded before any reader sees trade.
+    trade: plainTrade(row.trade),
     cost: row.cost == null ? null : num(row.cost),
     sell: row.sell == null ? null : num(row.sell),
     warranty_years: row.warranty_years == null ? null : num(row.warranty_years),

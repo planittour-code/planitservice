@@ -1,5 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { linePhotoCategory, STREET_VIEW_CONFIRM_FACT_KEY, type StreetViewStatus } from "./proposal-media";
+import { isCategoryMarkerTrade, tradeForSave } from "./catalog";
+import { SLOT_BY_ID, type BookSlotId } from "./book";
 import { authMiddleware, optionalAuthMiddleware } from "@/lib/auth/middleware";
 import { dbSource, getSql, withTransaction, type Sql } from "@/lib/db";
 import {
@@ -1478,7 +1480,7 @@ export const getDashboard = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','pending','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id and ph.category not like 'line:%' order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at
       from properties p
@@ -1612,7 +1614,7 @@ export const listShopIndex = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','pending','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id and ph.category not like 'line:%' order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at
       from properties p
@@ -3864,11 +3866,30 @@ export const upsertPriceBookItem = createServerFn({ method: "POST" })
     assertBookPrices({ slot: data.slot, product_name: product, cost, sell });
     const photo = parseBookPhoto(data.photo);
     const description = (data.description ?? "").trim() || null;
+    // Never store a "cat:" category marker in price_book.trade (it is read by quote lines,
+    // descriptions and source labels). A marker keeps the stored trade on update, or the
+    // slot's normal trade on insert.
+    let tradeToSave = data.trade;
+    if (isCategoryMarkerTrade(data.trade)) {
+      const slotTrade = SLOT_BY_ID[data.slot as BookSlotId]?.trade ?? "general";
+      let existingTrade: string | null | undefined;
+      if (data.id) {
+        const existing = ownerId
+          ? await sql<{ trade: string }>`
+              select trade from price_book where id = ${data.id} and company_id = ${company.id} and owner_id = ${ownerId}
+            `
+          : await sql<{ trade: string }>`
+              select trade from price_book where id = ${data.id} and company_id = ${company.id} and owner_id is null
+            `;
+        existingTrade = existing[0]?.trade ?? null;
+      }
+      tradeToSave = tradeForSave({ incoming: data.trade, existingTrade, slotTrade });
+    }
     if (data.id) {
       if (ownerId) {
         await sql`
           update price_book set
-            trade = ${data.trade},
+            trade = ${tradeToSave},
             slot = ${data.slot},
             manufacturer = ${data.manufacturer.trim() || null},
             product_name = ${product},
@@ -3887,7 +3908,7 @@ export const upsertPriceBookItem = createServerFn({ method: "POST" })
       } else {
         await sql`
           update price_book set
-            trade = ${data.trade},
+            trade = ${tradeToSave},
             slot = ${data.slot},
             manufacturer = ${data.manufacturer.trim() || null},
             product_name = ${product},
@@ -3912,7 +3933,7 @@ export const upsertPriceBookItem = createServerFn({ method: "POST" })
         id, company_id, trade, slot, manufacturer, product_name, sku, color, unit,
         cost, sell, warranty_years, warranty_terms, description, photo, owner_id
       ) values (
-        ${id}, ${company.id}, ${data.trade}, ${data.slot}, ${data.manufacturer.trim() || null},
+        ${id}, ${company.id}, ${tradeToSave}, ${data.slot}, ${data.manufacturer.trim() || null},
         ${product}, ${data.sku.trim() || null}, ${data.color.trim() || null}, ${data.unit.trim() || "ea"},
         ${cost}, ${sell}, ${years}, ${data.warranty_terms.trim() || null}, ${description}, ${photo}, ${ownerId}
       )
@@ -4793,7 +4814,7 @@ export const getMyHouses = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id and ph.category not like 'line:%' order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at,
         (select pr.title from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised') order by pr.created_at desc limit 1) as open_title,
@@ -5270,7 +5291,7 @@ export const getHousehold = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id and ph.category not like 'line:%' order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at,
         (select pr.title from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised') order by pr.created_at desc limit 1) as open_title,
@@ -6956,7 +6977,7 @@ export const getPortfolio = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id and ph.category not like 'line:%' order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at,
         (select pr.title from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised') order by pr.created_at desc limit 1) as open_title,

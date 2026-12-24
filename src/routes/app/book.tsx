@@ -21,14 +21,13 @@ import {
   type PriceBookItem,
 } from "@/lib/housefile/book";
 import {
-  WORK_CATEGORIES,
   cleanDisplayManufacturer,
   cleanDisplayName,
   cleanDisplaySku,
-  encodeCategoryTrade,
   exportCompleteCatalogCsv,
   groupCatalogByCategory,
   workCategoryForItem,
+  workCategoryLabel,
   type WorkCategoryId,
 } from "@/lib/housefile/catalog";
 import { money } from "@/lib/housefile/format";
@@ -113,33 +112,6 @@ function PriceBookPage() {
       void q.refetch();
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not save"),
-  });
-
-  const reassignCategory = useMutation({
-    mutationFn: ({ item, categoryId }: { item: PriceBookItem; categoryId: WorkCategoryId }) =>
-      upsertPriceBookItem({
-        data: {
-          id: item.id,
-          trade: encodeCategoryTrade(categoryId),
-          slot: item.slot,
-          manufacturer: item.manufacturer ?? "",
-          product_name: item.product_name,
-          sku: item.sku ?? "",
-          color: item.color ?? "",
-          unit: item.unit,
-          cost: item.cost != null ? String(item.cost) : "",
-          sell: item.sell != null ? String(item.sell) : "",
-          warranty_years: item.warranty_years != null ? String(item.warranty_years) : "",
-          warranty_terms: item.warranty_terms ?? "",
-          description: item.description ?? "",
-          photo: item.photo ?? null,
-        },
-      }),
-    onSuccess: () => {
-      toast.success("Category updated");
-      void q.refetch();
-    },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not update category"),
   });
 
   const remove = useMutation({
@@ -342,7 +314,7 @@ function PriceBookPage() {
                 {isOpen && (
                   <div className="border-t border-border">
                     {/* Desktop table header */}
-                    <div className="hidden grid-cols-[minmax(0,2.2fr)_minmax(9rem,1fr)_5rem_6rem_6rem_auto] items-center gap-3 border-b border-border bg-muted/40 px-4 py-2 text-xs font-medium tracking-wide text-muted-foreground uppercase md:grid">
+                    <div className="hidden grid-cols-[minmax(0,2.2fr)_minmax(8rem,1fr)_5rem_6rem_6rem_auto] items-center gap-3 border-b border-border bg-muted/40 px-4 py-2 text-xs font-medium tracking-wide text-muted-foreground uppercase md:grid">
                       <span>Product</span>
                       <span>Category</span>
                       <span>Unit</span>
@@ -375,7 +347,7 @@ function PriceBookPage() {
                                 onSave={(row) => save.mutate(row)}
                               />
                             ) : (
-                              <div className="grid gap-3 md:grid-cols-[minmax(0,2.2fr)_minmax(9rem,1fr)_5rem_6rem_6rem_auto] md:items-center">
+                              <div className="grid gap-3 md:grid-cols-[minmax(0,2.2fr)_minmax(8rem,1fr)_5rem_6rem_6rem_auto] md:items-center">
                                 {/* Product name, photo, metadata */}
                                 <div className="flex min-w-0 items-start gap-3">
                                   {item.photo ? (
@@ -414,29 +386,10 @@ function PriceBookPage() {
                                   </div>
                                 </div>
 
-                                {/* Category reassignment */}
-                                <div>
-                                  <label className="sr-only" htmlFor={`cat-${item.id}`}>
-                                    Work category for {displayName}
-                                  </label>
-                                  <select
-                                    id={`cat-${item.id}`}
-                                    value={currentCat}
-                                    disabled={!canEdit || reassignCategory.isPending}
-                                    onChange={(e) =>
-                                      reassignCategory.mutate({
-                                        item,
-                                        categoryId: e.target.value as WorkCategoryId,
-                                      })
-                                    }
-                                    className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                                  >
-                                    {WORK_CATEGORIES.map((c) => (
-                                      <option key={c.id} value={c.id}>
-                                        {c.label}
-                                      </option>
-                                    ))}
-                                  </select>
+                                {/* Work category (by name rules; read-only) */}
+                                <div className="text-xs text-muted-foreground md:text-sm">
+                                  <span className="md:hidden">Category: </span>
+                                  {workCategoryLabel(currentCat)}
                                 </div>
 
                                 {/* Unit / Cost / Sell */}
@@ -602,17 +555,6 @@ function BookForm({
     (initial?.slot as BookSlotId) || slotChoices[0]?.id || "gutter",
   );
   const def = BOOK_SLOTS.find((s) => s.id === slot) ?? slotChoices[0]!;
-  const [categoryId, setCategoryId] = useState<WorkCategoryId>(() =>
-    initial?.product_name
-      ? workCategoryForItem({
-          product_name: initial.product_name,
-          trade: initial.trade ?? def.trade,
-          slot,
-          sku: initial.sku ?? null,
-          manufacturer: initial.manufacturer ?? null,
-        })
-      : "gutters",
-  );
   const [manufacturer, setManufacturer] = useState(initial?.manufacturer ?? "");
   const [product, setProduct] = useState(initial?.product_name ?? "");
   const [sku, setSku] = useState(initial?.sku ?? "");
@@ -658,7 +600,8 @@ function BookForm({
         if (check().some((i) => i.severity === "error")) return;
         onSave({
           id: initial?.id,
-          trade: encodeCategoryTrade(categoryId),
+          // Keep the stored trade on edit; new products get the slot's normal trade.
+          trade: initial?.id ? (initial.trade ?? def.trade) : def.trade,
           slot,
           manufacturer,
           product_name: product,
@@ -676,21 +619,6 @@ function BookForm({
       className="grid gap-3 rounded-xl border border-border bg-card p-4 shadow-xs sm:grid-cols-2"
     >
       <p className="font-medium sm:col-span-2">{heading}</p>
-      <div className="space-y-0.5">
-        <Label htmlFor="book-category">Work category</Label>
-        <select
-          id="book-category"
-          value={categoryId}
-          onChange={(e) => setCategoryId(e.target.value as WorkCategoryId)}
-          className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-        >
-          {WORK_CATEGORIES.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.label}
-            </option>
-          ))}
-        </select>
-      </div>
       <Field label="Product" value={product} onChange={setProduct} placeholder="6 in. K-Style Aluminum Gutter" />
       <Field label="Manufacturer" value={manufacturer} onChange={setManufacturer} placeholder="Sherwin-Williams" />
       <Field label="Color" value={color} onChange={setColor} placeholder="White" />

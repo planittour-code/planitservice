@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -24,14 +24,16 @@ const {
   cleanDisplayManufacturer,
   cleanDisplayName,
   cleanDisplaySku,
-  encodeCategoryTrade,
+  plainTrade,
+  tradeForSave,
   exportCompleteCatalogCsv,
   groupCatalogByCategory,
   matchesCatalogSearch,
   priceBookSource,
   workCategoryForItem,
 } = await import("../src/lib/housefile/catalog.ts");
-const { bookLabel, productInvoiceDescription } = await import("../src/lib/housefile/book.ts");
+const { bookLabel, hydrateBook, productInvoiceDescription } = await import("../src/lib/housefile/book.ts");
+const { catalogLinesFromBook, toQuoteLines } = await import("../src/lib/housefile/estimate-lines.ts");
 const {
   applyMeasurementsToLines,
   parseMeasurementsFromText,
@@ -40,7 +42,10 @@ const {
 } = await import("../src/lib/housefile/proposal-assist.ts");
 const {
   linePhotoCategory,
+  isLinePhoto,
   parseProposalLogos,
+  photoCategoryLabel,
+  primaryProposalLogoSrc,
   parseStreetViewStatus,
   photosForProposalLine,
   resolvedProposalLogos,
@@ -122,14 +127,106 @@ test("R1: drainage, roofing, siding, decks, windows, doors, paint classify clean
   }
 });
 
-test("R1: manual shop reassignment stored in trade overrides name rules without DB migration", () => {
+test("R1: a legacy cat: marker in trade is still read as the category (defense in depth)", () => {
   const item = makeItem({
     product_name: "Dumpster 15 Yd.",
-    trade: encodeCategoryTrade("roofing"),
+    trade: "cat:roofing",
     slot: "gutter",
     sku: "jn:abc123",
   });
   assert.equal(workCategoryForItem(item), "roofing");
+});
+
+test("trade bug: product saves never write a cat: marker and keep the stored trade", () => {
+  // Update with a marker keeps the row's existing trade.
+  assert.equal(tradeForSave({ incoming: "cat:roofing", existingTrade: "paint", slotTrade: "paint" }), "paint");
+  // Update where the stored trade was itself a marker: decoded, never re-written as cat:.
+  assert.equal(tradeForSave({ incoming: "cat:gutters", existingTrade: "cat:gutters", slotTrade: "gutters" }), "gutters");
+  // New product with a marker gets the slot's normal trade.
+  assert.equal(tradeForSave({ incoming: "cat:drainage", slotTrade: "gutters" }), "gutters");
+  // Normal trades pass through unchanged.
+  assert.equal(tradeForSave({ incoming: "windows", existingTrade: "paint", slotTrade: "paint" }), "windows");
+});
+
+test("trade bug: Materials UI never sends cat: and preserves trade on edit", () => {
+  const ui = readFileSync(new URL("../src/routes/app/book.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(ui, /encodeCategoryTrade/);
+  assert.doesNotMatch(ui, /cat:/);
+  assert.match(ui, /trade: initial\?\.id \? \(initial\.trade \?\? def\.trade\) : def\.trade/);
+  const server = readFileSync(new URL("../src/lib/housefile/server.ts", import.meta.url), "utf8");
+  assert.match(server, /tradeToSave = tradeForSave/);
+  assert.doesNotMatch(server, /trade = \$\{data\.trade\}/);
+});
+
+test("trade bug: cat: markers are decoded before descriptions, line categories, source labels and hydration", () => {
+  assert.equal(plainTrade("cat:gutters"), "gutters");
+  assert.equal(plainTrade("paint"), "paint");
+  assert.equal(plainTrade(null), "");
+
+  const marked = makeItem({
+    id: "m1",
+    product_name: "Copper Round Downspout",
+    trade: "cat:gutters",
+    slot: "gutter",
+    sku: "jn:l2g68y6rquq1aatxq4czouv",
+    description: null,
+    warranty_terms: null,
+  });
+  assert.equal(priceBookSource(marked), "Gutters Plus");
+  assert.equal(workCategoryForItem({ ...marked, product_name: "Zzz unmatched", trade: "cat:gutters" }) !== undefined, true);
+
+  const hydrated = hydrateBook({ ...marked });
+  assert.equal(hydrated.trade, "gutters");
+
+  const bare = { ...marked, product_name: "Misc item", sku: null, manufacturer: null };
+  const catalog = catalogLinesFromBook([bare]);
+  assert.equal(catalog.length, 1);
+  assert.ok(!catalog[0].description.includes("cat:"), "fallback description must not show cat:");
+
+  const quote = toQuoteLines(
+    [{ id: "l1", bookId: "m1", item: "6 in. Seamless Gutter", description: "", qty: "2", cost: "", price: "10", photos: [], unit: "lf" }],
+    [marked],
+  );
+  assert.equal(quote[0].category, "gutters");
+});
+
+test("line photos: gallery badge shows a friendly label, never the raw line:<id>", () => {
+  assert.equal(photoCategoryLabel("line:3f2a-abc"), "Proposal line");
+  assert.equal(photoCategoryLabel("exterior"), "exterior");
+  assert.equal(isLinePhoto({ category: "line:3f2a-abc" }), true);
+  assert.equal(isLinePhoto({ category: "job" }), false);
+  const panels = readFileSync(new URL("../src/components/house-panels.tsx", import.meta.url), "utf8");
+  assert.match(panels, /<Badge variant="muted">\{photoCategoryLabel\(p\.category\)\}<\/Badge>/);
+  assert.doesNotMatch(panels, /<Badge variant="muted">\{p\.category\}<\/Badge>/);
+  assert.doesNotMatch(panels, /alt=\{p\.caption \|\| p\.category\}/);
+});
+
+test("line photos: property cover queries skip line: photos", () => {
+  const server = readFileSync(new URL("../src/lib/housefile/server.ts", import.meta.url), "utf8");
+  const covers = server.match(/as cover_src/g) ?? [];
+  const guarded = server.match(/ph\.category not like 'line:%'/g) ?? [];
+  assert.ok(covers.length >= 5);
+  assert.equal(guarded.length, covers.length);
+});
+
+test("logos: a logos:{...} value is never returned as an image src", () => {
+  const multi = serializeProposalLogos(null, ["/painting.png"]);
+  assert.ok(multi.startsWith("logos:"));
+  assert.equal(primaryProposalLogoSrc(multi, "/shop.png"), "/shop.png");
+  assert.equal(primaryProposalLogoSrc("logos:{broken", "/shop.png"), "/shop.png");
+  assert.equal(primaryProposalLogoSrc("LOGOS:{}", null), null);
+  assert.equal(parseProposalLogos("LOGOS:{}").primary, null);
+  assert.deepEqual(resolvedProposalLogos({ shopLogo: "/shop.png", proposalLogoSrc: multi }), ["/shop.png", "/painting.png"]);
+  assert.deepEqual(
+    resolvedProposalLogos({ shopLogo: "logos:{}", proposalLogoSrc: serializeProposalLogos(null, ["logos:{}"]) }),
+    [],
+  );
+  assert.equal(primaryProposalLogoSrc("/picked.png", "/shop.png"), "/picked.png");
+
+  // Every reader of a proposal's logo_src goes through the parsers.
+  const doc = readFileSync(new URL("../src/components/proposal-doc.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(doc, /src=\{(proposal|bundle\.proposal)\.logo_src/);
+  assert.doesNotMatch(doc, /chosen: proposal\.logo_src/);
 });
 
 // ---------------------------------------------------------------------------

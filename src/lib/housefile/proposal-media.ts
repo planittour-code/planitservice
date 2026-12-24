@@ -36,7 +36,26 @@ export function parseProposalLogos(raw?: string | null): ProposalLogoSelection {
       return { primary: null, extras: [] };
     }
   }
+  // Defense in depth: anything that looks like the multi-logo encoding is never an image.
+  if (/^logos:/i.test(s)) return { primary: null, extras: [] };
   return { primary: s, extras: [] };
+}
+
+/** True for image sources that are safe to put in an <img src>. */
+export function isRenderableLogoSrc(src?: string | null): boolean {
+  const s = (src ?? "").trim();
+  if (!s || /^logos:/i.test(s)) return false;
+  return s.startsWith("data:image/") || s.startsWith("/") || /^https?:\/\//i.test(s);
+}
+
+/**
+ * The single image to use wherever only one proposal logo is shown (primary pick,
+ * else the sending shop logo). Never returns a "logos:{...}" encoding.
+ */
+export function primaryProposalLogoSrc(proposalLogoSrc?: string | null, shopLogo?: string | null): string | null {
+  const primary = parseProposalLogos(proposalLogoSrc).primary;
+  if (isRenderableLogoSrc(primary)) return primary;
+  return isRenderableLogoSrc(shopLogo) ? shopLogo!.trim() : null;
 }
 
 /**
@@ -64,9 +83,9 @@ export function resolvedProposalLogos(input: {
   const parsed = parseProposalLogos(input.proposalLogoSrc);
   const lead = parsed.primary || input.shopLogo?.trim() || input.fallbackLogo?.trim() || null;
   const out: string[] = [];
-  if (lead) out.push(lead);
+  if (isRenderableLogoSrc(lead)) out.push(lead!);
   for (const extra of parsed.extras) {
-    if (!out.includes(extra)) out.push(extra);
+    if (isRenderableLogoSrc(extra) && !out.includes(extra)) out.push(extra);
   }
   return out;
 }
@@ -76,6 +95,17 @@ export function resolvedProposalLogos(input: {
 // ---------------------------------------------------------------------------
 
 export const LINE_PHOTO_CATEGORY_PREFIX = "line:";
+
+export function isLinePhoto(photo: { category?: string | null }): boolean {
+  return (photo.category ?? "").trim().startsWith(LINE_PHOTO_CATEGORY_PREFIX);
+}
+
+/** Friendly gallery badge for a photo category; never shows a raw "line:<id>". */
+export function photoCategoryLabel(category?: string | null): string {
+  const c = (category ?? "").trim();
+  if (c.startsWith(LINE_PHOTO_CATEGORY_PREFIX)) return "Proposal line";
+  return c;
+}
 
 export function linePhotoCategory(itemId: string): string {
   return `${LINE_PHOTO_CATEGORY_PREFIX}${itemId}`;
