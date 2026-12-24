@@ -722,9 +722,25 @@ function NewQuote() {
     setStep(n);
   }
 
+  function jumpToSection(targetId: string) {
+    if (typeof window === "undefined") return;
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const el =
+          document.getElementById(targetId) ?? document.getElementById("quote-lines-section");
+        if (!el) return;
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        el.focus({ preventScroll: true });
+      });
+    });
+  }
+
   function afterWorkPicked(id: string) {
     setWorkId(id);
     goToStep(addressReady ? 3 : 1);
+    if (addressReady) {
+      jumpToSection("quote-templates-section");
+    }
   }
 
   function applyKits(kits: WorkKit[]) {
@@ -831,11 +847,15 @@ function NewQuote() {
 
   function toggleKit(kit: WorkKit) {
     const ids = selectedKitIds(takeoff.__kit);
-    const nextIds = ids.includes(kit.id) ? ids.filter((id) => id !== kit.id) : [...ids, kit.id];
+    const added = !ids.includes(kit.id);
+    const nextIds = added ? [...ids, kit.id] : ids.filter((id) => id !== kit.id);
     const next = nextIds
       .map((id) => workKits.find((row) => row.id === id))
       .filter((row): row is WorkKit => Boolean(row));
     applyKits(next);
+    if (added) {
+      jumpToSection("quote-lines-section");
+    }
   }
 
   const shownStep = !addressReady ? 1 : step;
@@ -1085,13 +1105,23 @@ function NewQuote() {
             />
           </div>
           {workKits.length > 0 && work ? (
-            <KitPicker
-              kits={workKits}
-              selectedIds={selectedKitIds(takeoff.__kit)}
-              onToggle={toggleKit}
-              onSkip={() => applyKits([])}
-              skipped={Boolean(!takeoff.__kit && takeoff[ESTIMATE_KEY])}
-            />
+            <div
+              id="quote-templates-section"
+              tabIndex={-1}
+              aria-label={`${work.name} pre-saved templates`}
+              className="scroll-mt-24 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              <KitPicker
+                kits={workKits}
+                selectedIds={selectedKitIds(takeoff.__kit)}
+                onToggle={toggleKit}
+                onSkip={() => {
+                  applyKits([]);
+                  jumpToSection("quote-lines-section");
+                }}
+                skipped={Boolean(!takeoff.__kit && takeoff[ESTIMATE_KEY])}
+              />
+            </div>
           ) : null}
           {housePhotos.length > 0 && (
             <p className="text-sm text-muted-foreground">
@@ -1102,6 +1132,8 @@ function NewQuote() {
           {work ? (
             <TakeoffForm
               work={work}
+              propertyFacts={house.data?.facts}
+              onSelectWorkId={afterWorkPicked}
               paintScope={takeoff.paint_scope}
               inputs={takeoff}
               onChange={(key, value) => setTakeoff((s) => ({ ...s, [key]: value }))}
