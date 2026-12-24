@@ -488,24 +488,8 @@ async function copyOwnerCatalogToSales(sql: Sql, companyId: string, salesUserId:
   `;
   if (num(products[0]?.c) > 0) return;
 
-  const ownerBook = await sql<PriceBookItem>`
-    select * from price_book
-    where company_id = ${companyId} and owner_id is null and active = true
-  `;
-  for (const row of ownerBook) {
-    await sql`
-      insert into price_book (
-        id, company_id, trade, slot, manufacturer, product_name, sku, color, unit,
-        cost, sell, warranty_years, warranty_terms, description, photo, owner_id
-      ) values (
-        ${crypto.randomUUID()}, ${companyId}, ${row.trade}, ${row.slot}, ${row.manufacturer},
-        ${row.product_name}, ${row.sku}, ${row.color}, ${row.unit},
-        ${row.cost == null ? null : num(row.cost)}, ${row.sell == null ? null : num(row.sell)},
-        ${row.warranty_years == null ? null : num(row.warranty_years)}, ${row.warranty_terms},
-        ${row.description ?? null}, ${row.photo ?? null}, ${salesUserId}
-      )
-    `;
-  }
+  const { copyOwnerProductsToSalesCatalog } = await import("./price-book-category");
+  await copyOwnerProductsToSalesCatalog(sql, companyId, salesUserId);
 }
 
 async function companyFor(sql: Sql, userId: string, email?: string | null): Promise<Company> {

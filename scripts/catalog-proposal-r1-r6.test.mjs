@@ -625,3 +625,43 @@ test("R1.3: Materials reassignment writes work_category only, never trade; propo
   const proposalInserts = [...server.matchAll(/insert into (proposal_items|template_items)[^]*?`/g)].map((m) => m[0]);
   for (const ins of proposalInserts) assert.doesNotMatch(ins, /work_category/);
 });
+
+const { copyOwnerProductsToSalesCatalog } = await import("../src/lib/housefile/price-book-category.ts");
+
+test("R1.3: a sales user's first catalog copy carries the owner's saved work_category", async () => {
+  const { pg, sql } = await freshDb();
+  try {
+    await seedCatalog(sql);
+    await sql ` update price_book set work_category = ${"drainage"} where id = ${"pb_a1"} `;
+    await sql ` delete from price_book where id = ${"pb_sales"} `;
+    await sql ` update price_book set active = false where id = ${"pb_a2"} `;
+    const copied = await copyOwnerProductsToSalesCatalog(sql, "co_a", "sales_2");
+    assert.equal(copied, 1, "only the owner's active rows are copied");
+    const rows = await sql ` select product_name, work_category, trade, owner_id from price_book
+      where company_id = ${"co_a"} and owner_id = ${"sales_2"} `;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].work_category, "drainage");
+    assert.equal(rows[0].trade, "gutters");
+    const other = await sql ` select count(*)::int as c from price_book where company_id = ${"co_b"} and owner_id is not null `;
+    assert.equal(other[0].c, 0, "other companies are not touched");
+    const owner = await sql ` select work_category from price_book where id = ${"pb_a1"} `;
+    assert.equal(owner[0].work_category, "drainage", "owner row unchanged");
+  } finally {
+    await pg.close();
+  }
+});
+
+test("R1.3: the sales catalog copy still works before migration 0067", async () => {
+  const { pg, sql } = await freshDb({ skip0067: true });
+  try {
+    await seedCatalog(sql);
+    await sql ` delete from price_book where id = ${"pb_sales"} `;
+    const copied = await copyOwnerProductsToSalesCatalog(sql, "co_a", "sales_3");
+    assert.equal(copied, 2);
+    const rows = await sql ` select trade, product_name from price_book
+      where company_id = ${"co_a"} and owner_id = ${"sales_3"} order by product_name `;
+    assert.equal(rows.length, 2);
+  } finally {
+    await pg.close();
+  }
+});
