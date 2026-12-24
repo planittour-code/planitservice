@@ -35,6 +35,7 @@ import { cn } from "@/lib/utils";
 
 const searchSchema = z.object({
   tier: z.enum(["standard", "pro"]).optional(),
+  cadence: z.enum(["monthly", "annual"]).optional(),
   address: z.string().optional(),
   type: z.preprocess(
     (v) => (v === "commercial" ? "commercial" : undefined),
@@ -82,7 +83,7 @@ function AddProperty() {
   const [email, setEmail] = useState("");
   const [contactName, setContactName] = useState("");
   const claimed = useAddressClaimed(address, zip);
-  const [cadence, setCadence] = useState<"monthly" | "annual">("monthly");
+  const [cadence, setCadence] = useState<"monthly" | "annual">(search.cadence ?? "monthly");
   const [tier, setTier] = useState<"standard" | "pro">(search.tier ?? "standard");
   // Commercial Property sign-up arrives with ?type=commercial and lands pre-selected.
   const [propertyType, setPropertyType] = useState<PropertyType>(
@@ -93,8 +94,10 @@ function AddProperty() {
   const [paste, setPaste] = useState("");
   const [pasteNote, setPasteNote] = useState<string | null>(null);
 
+  const isCommercial = propertyType === "commercial";
+  const effectiveTier: "standard" | "pro" = isCommercial ? "pro" : tier;
   const price =
-    tier === "pro"
+    effectiveTier === "pro"
       ? cadence === "annual"
         ? PRO_ANNUAL
         : PRO_MONTHLY
@@ -102,17 +105,17 @@ function AddProperty() {
         ? PROPERTY_ANNUAL
         : PROPERTY_MONTHLY;
 
-  const monthlyPrice = tier === "pro" ? PRO_MONTHLY : PROPERTY_MONTHLY;
-  const annualPrice = tier === "pro" ? PRO_ANNUAL : PROPERTY_ANNUAL;
+  const monthlyPrice = effectiveTier === "pro" ? PRO_MONTHLY : PROPERTY_MONTHLY;
+  const annualPrice = effectiveTier === "pro" ? PRO_ANNUAL : PROPERTY_ANNUAL;
   const savePct = Math.round((1 - annualPrice / (monthlyPrice * 12)) * 100);
 
   const addressReady = address.trim().length >= 3;
   const emailReady = useAccountEmail || email.trim().includes("@");
-  const isCommercial = propertyType === "commercial";
   const recordEmail = useAccountEmail ? accountEmail : email.trim();
 
   const save = useMutation({
     mutationFn: async () => {
+      const tier = effectiveTier;
       const created = await createHomeProperty({
         data: {
           addressLine: address,
@@ -130,7 +133,7 @@ function AddProperty() {
       });
       const checkout = await startCheckout({
         data: {
-          kind: homeownerKind(tier, cadence),
+          kind: homeownerKind(effectiveTier, cadence),
           propertyId: created.propertyId,
           successPath: "/home",
           cancelPath: "/home/add",
@@ -582,40 +585,51 @@ function AddProperty() {
 
             <fieldset className="space-y-2">
               <legend className="text-sm font-medium">Plan</legend>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <Choice
-                  on={tier === "standard"}
-                  title="Standard"
-                  body="File, known shops, maintenance"
-                  onClick={() => setTier("standard")}
-                />
-                <Choice
-                  on={tier === "pro"}
-                  title="Pro"
-                  body="Request Estimates from shops that service this address"
-                  onClick={() => setTier("pro")}
-                />
-              </div>
+              {isCommercial ? (
+                <div className="rounded-lg border border-border bg-muted/50 px-3 py-2.5 text-sm">
+                  <p className="font-medium">Pro · Commercial Property</p>
+                  <p className="text-xs text-muted-foreground">
+                    Commercial properties use a Pro account — one commercial property can have 6, 7, or 15 buildings, or be an HOA.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <Choice
+                    on={tier === "standard"}
+                    title="Standard"
+                    body="Property Record, known shops, free Request Estimates"
+                    onClick={() => setTier("standard")}
+                  />
+                  <Choice
+                    on={tier === "pro"}
+                    title="Pro"
+                    body="For commercial properties, multi-building sites, or HOAs"
+                    onClick={() => setTier("pro")}
+                  />
+                </div>
+              )}
             </fieldset>
             <fieldset className="space-y-2">
               <legend className="text-sm font-medium">Billing</legend>
               <div className="grid gap-2 sm:grid-cols-2">
                 <Choice
                   on={cadence === "monthly"}
-                  title={`$${dollars(tier === "pro" ? PRO_MONTHLY : PROPERTY_MONTHLY)} / month`}
+                  title={`${dollars(effectiveTier === "pro" ? PRO_MONTHLY : PROPERTY_MONTHLY)} / month`}
                   body="Per property"
                   onClick={() => setCadence("monthly")}
                 />
                 <Choice
                   on={cadence === "annual"}
-                  title={`$${dollars(tier === "pro" ? PRO_ANNUAL : PROPERTY_ANNUAL)} / year`}
+                  title={`${dollars(effectiveTier === "pro" ? PRO_ANNUAL : PROPERTY_ANNUAL)} / year`}
                   body={`Save about ${savePct}%`}
                   onClick={() => setCadence("annual")}
                 />
               </div>
               <p className="text-xs text-muted-foreground">
-                Standard keeps the file and known shops. Pro adds Request Estimates. $
-                {dollars(price)} {cadence === "annual" ? "this year" : "per month"}. You'll finish
+                {isCommercial
+                  ? "Commercial properties use a Pro account."
+                  : "Request Estimates is free for homeowners."}{" "}
+                ${dollars(price)} {cadence === "annual" ? "this year" : "per month"}. You'll finish
                 on secure checkout.
               </p>
             </fieldset>

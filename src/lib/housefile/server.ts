@@ -5162,8 +5162,9 @@ export const createRfp = createServerFn({ method: "POST" })
         `
       : [];
     const asOffice = Boolean(office[0]);
-    if (!isPro && !asOffice) {
-      throw new Error("Request Estimates is a Pro feature, or included with a Portfolio.");
+    const isCommercial = property?.property_type === "commercial";
+    if (isCommercial && !isPro && !asOffice) {
+      throw new Error("Commercial properties require a Pro account or Portfolio to Request Estimates.");
     }
 
     const address = (property?.address_line || data.addressLine || "").trim();
