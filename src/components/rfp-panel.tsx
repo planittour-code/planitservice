@@ -74,7 +74,7 @@ export function RfpForm({
         <Link to="/login" search={{ next: "/home", role: "homeowner" }} className="underline">
           Sign in
         </Link>{" "}
-        to Request Estimates (Pro). Named shops you already know stay on the Property Record.
+        to Request Estimates (free for homeowners). Named shops you already know stay on the Property Record.
       </p>
     );
   }

@@ -69,7 +69,7 @@ function HouseInviteNav() {
     enabled: onHouse,
   });
   if (!onHouse) return null;
-  const pro = q.data?.plan?.tier === "pro";
+  const allowed = q.data?.house?.property?.property_type !== "commercial" || q.data?.plan?.tier === "pro";
   if (!q.data) {
     return (
       <button
@@ -86,7 +86,7 @@ function HouseInviteNav() {
       propertyId={q.data.house.property.id}
       invites={q.data.workInvites ?? []}
       estimates={q.data.shopEstimates ?? []}
-      allowed={pro}
+      allowed={allowed}
       onDone={() => {
         void q.refetch();
       }}

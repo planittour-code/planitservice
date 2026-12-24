@@ -228,11 +228,11 @@ function HomeRecord() {
       <RecordSection
         id="request-estimates"
         title="Request Estimates"
-        defaultOpen={plan?.tier !== "pro"}
+        defaultOpen={p.property_type === "commercial" && plan?.tier !== "pro"}
         blurb={
-          plan?.tier === "pro"
-            ? "Ask shops that offer this trade and service this address. Put measurements on the record first."
-            : "Named shop you already know is Standard. Request Estimates is Pro."
+          p.property_type !== "commercial" || plan?.tier === "pro"
+            ? "Free for homeowners. Ask shops that offer this trade and service this address. Put measurements on the record first."
+            : "Commercial properties use a Pro account for Request Estimates."
         }
         photo={CATEGORY_PHOTO.paint}
         chips={
@@ -245,7 +245,7 @@ function HomeRecord() {
           </ul>
         }
       >
-        {plan?.tier === "pro" ? (
+        {p.property_type !== "commercial" || plan?.tier === "pro" ? (
           <>
             <RfpList houseToken={p.share_token} />
             <RfpForm
