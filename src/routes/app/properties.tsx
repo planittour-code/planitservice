@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { shortDate } from "@/lib/housefile/format";
+import { reopenedJobStaysInOpenJobs } from "@/lib/housefile/work-orders";
 import { listShopIndex } from "@/lib/housefile/server";
 import type { PropertyListRow, ShopClientRow, ShopWorkRow } from "@/lib/housefile/types";
 import { cn } from "@/lib/utils";
@@ -236,9 +237,25 @@ function JobsList({
   const now = new Date();
   const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const currentDone = sortWorkByDate(done.filter((row) => monthKey(workTime(row)) === currentMonth));
-  const filed = done.filter((row) => monthKey(workTime(row)) !== currentMonth && monthKey(workTime(row)) !== "unknown");
+  // Reopened work orders (warranty / go-back) stay in Open jobs even after their month is filed.
+  const reopenedFromFiled = sortWorkByDate(
+    done.filter(
+      (row) =>
+        monthKey(workTime(row)) !== currentMonth &&
+        monthKey(workTime(row)) !== "unknown" &&
+        reopenedJobStaysInOpenJobs(row),
+    ),
+  );
+  const filed = done.filter(
+    (row) =>
+      monthKey(workTime(row)) !== currentMonth &&
+      monthKey(workTime(row)) !== "unknown" &&
+      !reopenedJobStaysInOpenJobs(row),
+  );
   const undated = sortWorkByDate(done.filter((row) => monthKey(workTime(row)) === "unknown"));
   const open = [...live, ...currentDone, ...undated];
+  // Reopened jobs from a filed month lead Open jobs.
+  const openWithReopened = [...reopenedFromFiled, ...open];
   const months = groupJobsByMonth(filed);
   return (
     <div className="space-y-4">
@@ -259,8 +276,8 @@ function JobsList({
       )}
       <section className="space-y-2">
         <h2 className="text-xs tracking-wide text-muted-foreground uppercase">Open jobs</h2>
-        {open.length > 0 ? (
-          <WorkRows rows={open} />
+        {openWithReopened.length > 0 ? (
+          <WorkRows rows={openWithReopened} />
         ) : (
           <p className="text-sm text-muted-foreground">No current jobs. Sent estimates and sold work stay here until the month files them.</p>
         )}
