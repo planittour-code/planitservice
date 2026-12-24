@@ -1,5 +1,6 @@
 import { num } from "./format";
 import type { QuoteLine } from "./quote";
+import { cleanDisplayManufacturer, cleanDisplayName, cleanDisplaySku, plainTrade } from "./catalog";
 
 export type BookSlotId =
   | "interior_paint"
@@ -61,6 +62,11 @@ export type PriceBookItem = {
   active: boolean;
   photo?: string | null;
   owner_id?: string | null;
+  /**
+   * R1.3: shop's stored work-category reassignment (price_book.work_category).
+   * Null/absent = use the name rules. Absent too when migration 0067 hasn't run.
+   */
+  work_category?: string | null;
 };
 
 export function parseBookPhoto(raw: unknown): string | null {
@@ -142,13 +148,20 @@ export function proposedCostKey(itemId: string) {
 }
 
 export function bookLabel(item: PriceBookItem) {
-  const bits = [item.manufacturer, item.product_name, item.color || item.sku].filter(Boolean);
+  const mfg = cleanDisplayManufacturer(item.manufacturer);
+  const name = cleanDisplayName(item.product_name);
+  const tag = item.color?.trim() || cleanDisplaySku(item.sku);
+  const bits = [mfg, name, tag].filter(Boolean);
   return bits.join(" · ");
 }
 
 export function hydrateBook(row: PriceBookItem): PriceBookItem {
   return {
     ...row,
+    // Defense in depth: a legacy "cat:<id>" marker is decoded before any reader sees trade.
+    trade: plainTrade(row.trade),
+    // Absent column (migration 0067 not applied) reads as null -> name rules.
+    work_category: row.work_category?.trim() || null,
     cost: row.cost == null ? null : num(row.cost),
     sell: row.sell == null ? null : num(row.sell),
     warranty_years: row.warranty_years == null ? null : num(row.warranty_years),
@@ -163,7 +176,7 @@ export function hydrateBook(row: PriceBookItem): PriceBookItem {
 export function productInvoiceDescription(item: PriceBookItem) {
   const extra = [
     item.color ? `Color: ${item.color}` : "",
-    item.sku ? `SKU ${item.sku}` : "",
+    cleanDisplaySku(item.sku) ? `SKU ${cleanDisplaySku(item.sku)}` : "",
     item.warranty_years ? `${item.warranty_years}-year warranty` : "",
     item.warranty_terms ?? "",
   ]

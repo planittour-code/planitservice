@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { EstimateSheet } from "@/components/estimate-sheet";
+import { ProposalAssistPanel } from "@/components/proposal-assist-panel";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { TakeoffInput } from "@/components/takeoff-fields";
@@ -28,6 +29,9 @@ export function TakeoffForm({
   book,
   kits = [],
   startOpenMeasures = false,
+  propertyFacts,
+  lastJobTitle,
+  onSelectWorkId,
 }: {
   work: WorkType;
   paintScope?: string;
@@ -35,6 +39,9 @@ export function TakeoffForm({
   onChange: (key: string, value: string) => void;
   book: PriceBookItem[];
   startOpenMeasures?: boolean;
+  propertyFacts?: Record<string, string>;
+  lastJobTitle?: string | null;
+  onSelectWorkId?: (workId: string) => void;
   kits?: {
     work_id: string;
     items: {
@@ -55,11 +62,24 @@ export function TakeoffForm({
   );
 
   return (
-    <div className="space-y-4">
-      <div>
-        <h1 className="font-display text-3xl font-medium tracking-tight">{work.name}</h1>
-        <p className="text-muted-foreground">{work.blurb}</p>
+    <section
+      id="quote-lines-section"
+      tabIndex={-1}
+      aria-label={`${work.name} lines and measurements`}
+      className="scroll-mt-24 space-y-4 outline-none focus-visible:ring-2 focus-visible:ring-ring/50 rounded-xl"
+    >
+      <div className="border-b border-border pb-3">
+        <h2 className="font-display text-2xl font-semibold tracking-tight">{work.name}</h2>
+        <p className="text-sm text-muted-foreground">{work.blurb}</p>
       </div>
+      <ProposalAssistPanel
+        book={book}
+        lines={rows}
+        onChangeLines={(next) => onChange(ESTIMATE_KEY, serializeEstimateLines(next))}
+        propertyFacts={propertyFacts}
+        lastJobTitle={lastJobTitle}
+        onSelectWorkId={onSelectWorkId}
+      />
       {work.id === "paint" && (
         <div className="space-y-1 max-w-xs">
           <Label htmlFor="paint-scope">Where</Label>
@@ -110,7 +130,7 @@ export function TakeoffForm({
           )}
         </div>
       )}
-    </div>
+    </section>
   );
 }
 
