@@ -10,10 +10,15 @@ import { Textarea } from "@/components/ui/textarea";
 import { money, shortDate, shortDateTime } from "@/lib/housefile/format";
 import {
   addWorker,
+  createNextVisit,
   createWorkOrder,
   getWorkOrderForProposal,
+  getVisitSeries,
   listWorkers,
+  setVisitCount,
+  reopenWorkOrderFn,
   sendWorkOrderToJobNimbus,
+  setWorkerEmploymentType,
   updateWorkOrder,
   updateWorkOrderStatus,
 } from "@/lib/housefile/server";
@@ -24,6 +29,8 @@ import {
   type JobNimbusWorkOrderType,
 } from "@/lib/housefile/jobnimbus";
 import {
+  isReopenedWorkOrder,
+  visitLabel,
   isValidAssigneeEmail,
   nextWorkOrderStatuses,
   workOrderNumberLabel,
@@ -31,6 +38,11 @@ import {
   type WorkOrderPublicStatus,
   type WorkOrderStatus,
 } from "@/lib/housefile/work-orders";
+import {
+  employmentTypeLabel,
+  WORKER_EMPLOYMENT_TYPES,
+  type WorkerEmploymentType,
+} from "@/lib/housefile/workers";
 
 export function WorkOrderBadge({ status }: { status: WorkOrderStatus }) {
   const variant =
@@ -86,6 +98,7 @@ function WorkerPicker({
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState("");
   const [newEmail, setNewEmail] = useState("");
+  const [newType, setNewType] = useState<"" | WorkerEmploymentType>("");
 
   const current = value.trim().toLowerCase();
   const saved = workers.some((w) => w.email === current);
@@ -94,7 +107,8 @@ function WorkerPicker({
   const selectValue = other ? OTHER_EMAIL : current;
 
   const add = useMutation({
-    mutationFn: () => addWorker({ data: { name: newName, email: newEmail } }),
+    mutationFn: () =>
+      addWorker({ data: { name: newName, email: newEmail, employmentType: newType || null } }),
     onSuccess: (w) => {
       toast.success(`${w.name} saved to your workers`);
       onChange(w.email);
@@ -102,11 +116,24 @@ function WorkerPicker({
       setAdding(false);
       setNewName("");
       setNewEmail("");
+      setNewType("");
       void workersQ.refetch();
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not save worker"),
   });
   const newEmailOk = newEmail.trim() !== "" && isValidAssigneeEmail(newEmail);
+  const selected = workers.find((w) => w.email === current) ?? null;
+  const setType = useMutation({
+    mutationFn: (employmentType: WorkerEmploymentType | null) =>
+      setWorkerEmploymentType({ data: { workerId: selected!.id, employmentType } }),
+    onSuccess: (w) => {
+      toast.success(
+        w.employment_type ? `${w.name} marked ${employmentTypeLabel(w.employment_type)}` : `${w.name}: type cleared`,
+      );
+      void workersQ.refetch();
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not save worker type"),
+  });
 
   return (
     <div className="space-y-2">
@@ -133,6 +160,7 @@ function WorkerPicker({
         {workers.map((w) => (
           <option key={w.id} value={w.email}>
             {w.name} ({w.email})
+            {w.employment_type ? ` · ${employmentTypeLabel(w.employment_type)}` : ""}
           </option>
         ))}
         {unsavedCurrent ? <option value={unsavedCurrent}>{unsavedCurrent} (not saved)</option> : null}
@@ -165,6 +193,25 @@ function WorkerPicker({
       {!ready ? (
         <p className="text-xs text-muted-foreground">Saved workers aren’t available yet. Type the worker’s email.</p>
       ) : null}
+      {!disabled && selected ? (
+        <label className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {selected.name} is a
+          <select
+            aria-label="Selected worker type"
+            className="h-8 rounded-md border border-input bg-card px-2 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+            value={selected.employment_type ?? ""}
+            disabled={setType.isPending}
+            onChange={(e) => setType.mutate((e.target.value || null) as WorkerEmploymentType | null)}
+          >
+            <option value="">Not set</option>
+            {WORKER_EMPLOYMENT_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {employmentTypeLabel(t)}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
       {adding && !disabled ? (
         <div className="space-y-2 rounded-lg bg-muted/60 p-3">
           <p className="text-xs font-semibold tracking-wide uppercase">Add worker</p>
@@ -187,6 +234,19 @@ function WorkerPicker({
               onChange={(e) => setNewEmail(e.target.value)}
             />
           </div>
+          <select
+            aria-label="Worker type"
+            className="flex h-9 w-full rounded-md border border-input bg-card px-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 sm:w-56"
+            value={newType}
+            onChange={(e) => setNewType(e.target.value as "" | WorkerEmploymentType)}
+          >
+            <option value="">Type (optional)</option>
+            {WORKER_EMPLOYMENT_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {employmentTypeLabel(t)}
+              </option>
+            ))}
+          </select>
           <div className="flex gap-2">
             <Button
               type="button"
@@ -286,6 +346,81 @@ const ACTION_LABEL: Record<WorkOrderStatus, string> = {
   cancelled: "Cancel work order",
 };
 
+/**
+ * Service rider / maintenance plan: shows each visit's work order ("1 of 3"),
+ * lets the shop set the contract's number of visits, and creates the next
+ * visit's work order when the shop asks (never automatic).
+ */
+function VisitSeriesBar({
+  series,
+  currentId,
+  onSelect,
+  draft,
+  setDraft,
+  onSaveCount,
+  savingCount,
+  onCreateNext,
+  creatingNext,
+}: {
+  series: { ready: boolean; visitCount: number | null; visits: { id: string; number: number; visit_index: number; status: string }[] };
+  currentId: string | null;
+  onSelect: (id: string) => void;
+  draft: string;
+  setDraft: (v: string) => void;
+  onSaveCount: () => void;
+  savingCount: boolean;
+  onCreateNext: () => void;
+  creatingNext: boolean;
+}) {
+  if (!series.ready) return null;
+  const total = series.visitCount;
+  const maxIndex = Math.max(0, ...series.visits.map((v) => v.visit_index));
+  const canCreateNext = Boolean(total && total > 1 && series.visits.length > 0 && maxIndex < total);
+  const isSeries = Boolean((total && total > 1) || series.visits.length > 1);
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted/60 p-3 text-sm">
+      {isSeries ? (
+        <span className="font-medium">Visits:</span>
+      ) : (
+        <span className="text-muted-foreground">Service rider / maintenance plan?</span>
+      )}
+      {series.visits.map((v) => (
+        <Button
+          key={v.id}
+          type="button"
+          size="sm"
+          variant={v.id === currentId ? "default" : "outline"}
+          onClick={() => onSelect(v.id)}
+        >
+          {visitLabel(v.visit_index, total) ?? `Visit ${v.visit_index}`} · {workOrderNumberLabel(v.number)} ·{" "}
+          {workOrderStatusLabel(v.status as WorkOrderStatus)}
+        </Button>
+      ))}
+      {canCreateNext ? (
+        <Button type="button" size="sm" variant="outline" disabled={creatingNext} onClick={onCreateNext}>
+          {creatingNext ? "Creating…" : `Create visit ${maxIndex + 1} of ${total} work order`}
+        </Button>
+      ) : null}
+      <label className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+        Visits on this contract
+        <Input
+          aria-label="Visits on this contract"
+          type="number"
+          min={1}
+          max={52}
+          className="h-8 w-16"
+          placeholder={total ? String(total) : ""}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+        <Button type="button" size="sm" variant="ghost" disabled={savingCount || draft.trim() === ""} onClick={onSaveCount}>
+          Save
+        </Button>
+      </label>
+    </div>
+  );
+}
+
 /** Shop view: see and update the WO for one sold estimate. */
 export function WorkOrderPanel({
   proposalId,
@@ -297,9 +432,16 @@ export function WorkOrderPanel({
   onChanged?: () => void;
 }) {
   const sold = proposalStatus === "accepted" || proposalStatus === "completed";
+  // Service rider series: which visit's work order is shown (null = visit 1).
+  const [selectedVisitId, setSelectedVisitId] = useState<string | null>(null);
   const q = useQuery({
-    queryKey: ["work-order", proposalId],
-    queryFn: () => getWorkOrderForProposal({ data: proposalId }),
+    queryKey: ["work-order", proposalId, selectedVisitId],
+    queryFn: () => getWorkOrderForProposal({ data: { proposalId, workOrderId: selectedVisitId } }),
+    enabled: sold,
+  });
+  const seriesQ = useQuery({
+    queryKey: ["visit-series", proposalId],
+    queryFn: () => getVisitSeries({ data: proposalId }),
     enabled: sold,
   });
   const bundle = q.data ?? null;
@@ -324,8 +466,31 @@ export function WorkOrderPanel({
 
   const refresh = () => {
     void q.refetch();
+    void seriesQ.refetch();
     onChanged?.();
   };
+  const [visitCountDraft, setVisitCountDraft] = useState("");
+  const saveVisits = useMutation({
+    mutationFn: () =>
+      setVisitCount({
+        data: { proposalId, visitCount: visitCountDraft.trim() === "" ? null : Number(visitCountDraft) },
+      }),
+    onSuccess: () => {
+      toast.success("Visits saved");
+      setVisitCountDraft("");
+      refresh();
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not save visits"),
+  });
+  const nextVisit = useMutation({
+    mutationFn: () => createNextVisit({ data: { proposalId } }),
+    onSuccess: (r) => {
+      toast.success(`Visit ${r.visitIndex} work order created`);
+      setSelectedVisitId(r.workOrderId);
+      refresh();
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not create the next visit"),
+  });
   const create = useMutation({
     mutationFn: () =>
       createWorkOrder({
@@ -353,6 +518,14 @@ export function WorkOrderPanel({
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not update status"),
   });
+  const reopen = useMutation({
+    mutationFn: () => reopenWorkOrderFn({ data: { workOrderId: wo!.id } }),
+    onSuccess: () => {
+      toast.success("Work order reopened");
+      refresh();
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not reopen work order"),
+  });
   const save = useMutation({
     mutationFn: () =>
       updateWorkOrder({
@@ -377,10 +550,26 @@ export function WorkOrderPanel({
   if (!sold) return null;
   if (q.isLoading) return null;
 
+  const series = bundle?.series ?? seriesQ.data ?? null;
+  const seriesBar = series ? (
+    <VisitSeriesBar
+      series={series}
+      currentId={wo?.id ?? null}
+      onSelect={(id) => setSelectedVisitId(id)}
+      draft={visitCountDraft}
+      setDraft={setVisitCountDraft}
+      onSaveCount={() => saveVisits.mutate()}
+      savingCount={saveVisits.isPending}
+      onCreateNext={() => nextVisit.mutate()}
+      creatingNext={nextVisit.isPending}
+    />
+  ) : null;
+
   if (!wo) {
     return (
-      <section id="work-order" tabIndex={-1} className="scroll-mt-6 rounded-xl bg-card p-4 shadow-[var(--shadow-border)] outline-none">
+      <section id="work-order" tabIndex={-1} className="scroll-mt-6 space-y-3 rounded-xl bg-card p-4 shadow-[var(--shadow-border)] outline-none">
         <h2 className="font-display text-lg font-medium">Work order</h2>
+        {seriesBar}
         <p className="text-sm text-muted-foreground">No work order on this sold estimate yet.</p>
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
           <div className="space-y-1">
@@ -417,6 +606,7 @@ export function WorkOrderPanel({
   }
 
   const closed = wo.status === "complete" || wo.status === "cancelled";
+  const reopened = isReopenedWorkOrder(wo);
   const total = bundle!.items.reduce((sum, i) => sum + i.qty * i.unit_price, 0);
 
   return (
@@ -427,8 +617,17 @@ export function WorkOrderPanel({
             Work order {workOrderNumberLabel(wo.number)}
           </h2>
           <WorkOrderBadge status={wo.status} />
+          {reopened ? <Badge variant="warning">Reopened</Badge> : null}
+          {visitLabel(wo.visit_index, series?.visitCount) ? (
+            <Badge variant="outline">Visit {visitLabel(wo.visit_index, series?.visitCount)}</Badge>
+          ) : null}
         </div>
         <div className="flex flex-wrap gap-2">
+          {wo.status === "complete" ? (
+            <Button type="button" size="sm" variant="outline" disabled={reopen.isPending} onClick={() => reopen.mutate()}>
+              {reopen.isPending ? "Reopening…" : "Reopen work order"}
+            </Button>
+          ) : null}
           {nextWorkOrderStatuses(wo.status).map((s) => (
             <Button
               key={s}
@@ -446,6 +645,7 @@ export function WorkOrderPanel({
           ))}
         </div>
       </div>
+      {seriesBar}
 
       <form
         className="grid gap-3 sm:grid-cols-2"
@@ -543,7 +743,9 @@ export function WorkOrderPanel({
             <li key={ev.id}>
               <span className="tabular-nums">{shortDateTime(ev.created_at)}</span> · {ev.actor} ·{" "}
               {ev.kind === "created"
-                ? `Opened as ${ev.to_status ? workOrderStatusLabel(ev.to_status) : "work order"}`
+                ? `Opened as ${ev.to_status ? workOrderStatusLabel(ev.to_status) : "work order"}${ev.detail ? ` (${ev.detail})` : ""}`
+                : ev.kind === "reopened"
+                  ? (ev.detail ?? "Reopened")
                 : ev.kind === "status" && ev.from_status && ev.to_status
                   ? `${workOrderStatusLabel(ev.from_status)} → ${workOrderStatusLabel(ev.to_status)}`
                   : ev.detail}
