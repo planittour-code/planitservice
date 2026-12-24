@@ -4,7 +4,13 @@ import { dbSource, getSql, withTransaction, type Sql } from "@/lib/db";
 import {
   completeWorkOrderForProposal,
   ensureWorkOrder,
+  reopenWorkOrder,
   loadWorkOrderForProposal,
+  createNextVisitWorkOrder,
+  loadVisitSeries,
+  seriesFinished,
+  setProposalVisitCount,
+  type VisitSeries,
   setWorkOrderStatus,
   syncWorkOrderStartFromProposal,
   updateWorkOrderFields,
@@ -15,7 +21,13 @@ import {
   type WorkOrderPatch,
   type WorkOrderPublicStatus as WorkOrderPublicStatusLite,
 } from "./work-orders";
-import { addShopWorker, listShopWorkers, type ShopWorker, type ShopWorkersResult } from "./workers";
+import {
+  addShopWorker,
+  listShopWorkers,
+  setShopWorkerEmploymentType,
+  type ShopWorker,
+  type ShopWorkersResult,
+} from "./workers";
 import {
   addTeamMemberRecord,
   normalizeTeamRole,
@@ -1672,6 +1684,24 @@ export const listShopIndex = createServerFn({ method: "GET" })
       where j.company_id = ${company.id} and p.company_id = ${company.id}
       order by j.completed_at desc
     `;
+    // Work order state per job, so a reopened (warranty / go-back) job can stay in
+    // Open jobs after its month has been filed. Separate query: one row per
+    // proposal even when a service rider has several visit work orders (a visit
+    // that is reopened right now wins). Before migration 0068 this is skipped.
+    const woState = new Map<string, { status: string; reopened_at: string | Date | null }>();
+    try {
+      const woRows = await sql<{ proposal_id: string; status: string; reopened_at: string | Date | null }>`
+        select distinct on (w.proposal_id) w.proposal_id, w.status, w.reopened_at
+        from work_orders w
+        where w.company_id = ${company.id}
+        order by w.proposal_id,
+          (w.reopened_at is not null and w.status not in ('complete', 'cancelled')) desc,
+          w.created_at
+      `;
+      for (const w of woRows) woState.set(w.proposal_id, { status: w.status, reopened_at: w.reopened_at });
+    } catch (err) {
+      if ((err as { code?: string } | null)?.code !== "42703") throw err;
+    }
     const openWork: ShopWorkRow[] = proposalRows.map((row) => ({
       id: row.id,
       kind: "proposal",
@@ -1714,6 +1744,11 @@ export const listShopIndex = createServerFn({ method: "GET" })
       organization_name: row.organization_name ?? null,
       created_at: row.created_at,
       completed_at: row.completed_at,
+      work_order_status: (row.proposal_id && woState.get(row.proposal_id)?.status) || null,
+      work_order_reopened_at: (() => {
+        const at = row.proposal_id ? woState.get(row.proposal_id)?.reopened_at : null;
+        return at ? new Date(at).toISOString() : null;
+      })(),
     }));
     const work = [...namedInvites, ...openWork, ...completedWork];
     const clients = clientsFromHouses(houses);
@@ -2855,7 +2890,10 @@ export const completeProposal = createServerFn({ method: "POST" })
       await writeAcceptedWorkToFiles(tx, proposal);
       // One action: proposal -> completed and, if the shop opened one, WO -> complete.
       await completeWorkOrderForProposal(tx, company.id, proposal.id, actor);
-      await tx`update proposals set status = ${"completed"} where id = ${proposal.id} and company_id = ${company.id}`;
+      // Service rider series: completing one visit does not end the contract while later visits remain.
+      if (await seriesFinished(tx, company.id, proposal.id)) {
+        await tx`update proposals set status = ${"completed"} where id = ${proposal.id} and company_id = ${company.id}`;
+      }
     });
     const written = await sql<{ id: string }>`
       select id from jobs
@@ -7768,19 +7806,55 @@ async function shopForWorkOrders(userId: string) {
 
 export const getWorkOrderForProposal = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .validator((proposalId: string) => proposalId)
-  .handler(async ({ context, data: proposalId }): Promise<(WorkOrderBundle & JobNimbusPanelInfo) | null> => {
+  .validator((input: string | { proposalId: string; workOrderId?: string | null }) =>
+    typeof input === "string" ? { proposalId: input, workOrderId: null } : input,
+  )
+  .handler(
+    async ({
+      context,
+      data: { proposalId, workOrderId },
+    }): Promise<(WorkOrderBundle & JobNimbusPanelInfo & { series: VisitSeries }) | null> => {
     const { sql, company } = await shopForWorkOrders(context.userId);
     const owned = await sql<{ id: string }>`
       select id from proposals where id = ${proposalId} and company_id = ${company.id} limit 1
     `;
     if (!owned[0]) throw new Error("Proposal not found");
-    const bundle = await loadWorkOrderForProposal(sql, company.id, proposalId);
+    const bundle = await loadWorkOrderForProposal(sql, company.id, proposalId, workOrderId);
     if (!bundle) return null;
     // jobNimbusEnabled is false (and nothing JobNimbus is returned) for every
     // company other than Gutters Plus / Painting Plus.
     const jobNimbus = await jobNimbusPanelInfo(sql, company.id, bundle.workOrder, bundle.items);
-    return { ...bundle, ...jobNimbus };
+    const series = await loadVisitSeries(sql, company.id, proposalId);
+    return { ...bundle, ...jobNimbus, series };
+  });
+
+/** Series info for a sold proposal, even before its first work order exists. */
+export const getVisitSeries = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator((proposalId: string) => proposalId)
+  .handler(async ({ context, data: proposalId }): Promise<VisitSeries> => {
+    const { sql, company } = await shopForWorkOrders(context.userId);
+    return loadVisitSeries(sql, company.id, proposalId);
+  });
+
+/** Shop sets the contract's number of visits (the "of 3"). */
+export const setVisitCount = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { proposalId: string; visitCount: number | null }) => input)
+  .handler(async ({ context, data }): Promise<VisitSeries> => {
+    const { sql, company } = await shopForWorkOrders(context.userId);
+    await setProposalVisitCount(sql, company.id, data.proposalId, data.visitCount);
+    return loadVisitSeries(sql, company.id, data.proposalId);
+  });
+
+/** "Create next visit work order": a new WO for the next visit, never automatic. */
+export const createNextVisit = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { proposalId: string }) => input)
+  .handler(async ({ context, data }): Promise<{ workOrderId: string; visitIndex: number }> => {
+    const { company, actor } = await shopForWorkOrders(context.userId);
+    const wo = await withTransaction((tx) => createNextVisitWorkOrder(tx, company.id, data.proposalId, actor));
+    return { workOrderId: wo.id, visitIndex: wo.visit_index ?? 1 };
   });
 
 /** Assignment email via the shop's normal sender (mail.ts). Plain info, no link. */
@@ -7834,10 +7908,38 @@ export const listWorkers = createServerFn({ method: "GET" })
 /** "+ Add worker": saves name + email to the shop's worker list and returns it. */
 export const addWorker = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator((input: { name: string; email: string }) => input)
+  .validator((input: { name: string; email: string; employmentType?: string | null }) => input)
   .handler(async ({ context, data }): Promise<ShopWorker> => {
     const { sql, company } = await shopForWorkOrders(context.userId);
     return addShopWorker(sql, company.id, data);
+  });
+
+/** Mark a saved worker 1099 contractor or W2 employee (null clears it). */
+export const setWorkerEmploymentType = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { workerId: string; employmentType: string | null }) => {
+    if (!input?.workerId) throw new Error("Worker not found");
+    return input;
+  })
+  .handler(async ({ context, data }): Promise<ShopWorker> => {
+    const { sql, company } = await shopForWorkOrders(context.userId);
+    return setShopWorkerEmploymentType(sql, company.id, data.workerId, data.employmentType);
+  });
+
+/**
+ * "Reopen work order" on a completed WO: same WO goes back to In progress and
+ * becomes editable again; the proposal returns to accepted. Logged in Activity.
+ */
+export const reopenWorkOrderFn = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { workOrderId: string }) => {
+    if (!input?.workOrderId) throw new Error("Work order not found");
+    return input;
+  })
+  .handler(async ({ context, data }) => {
+    const { company, actor } = await shopForWorkOrders(context.userId);
+    const wo = await withTransaction((tx) => reopenWorkOrder(tx, company.id, data.workOrderId, actor));
+    return { ok: true as const, status: wo.status };
   });
 
 export const updateWorkOrderStatus = createServerFn({ method: "POST" })
