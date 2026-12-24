@@ -26,6 +26,8 @@ import {
   cleanDisplaySku,
   exportCompleteCatalogCsv,
   groupCatalogByCategory,
+  storedWorkCategory,
+  WORK_CATEGORIES,
   workCategoryForItem,
   workCategoryLabel,
   type WorkCategoryId,
@@ -40,9 +42,13 @@ import {
   getDashboard,
   importPriceBookCsv,
   listPriceBook,
+  setPriceBookWorkCategory,
   upsertPriceBookItem,
 } from "@/lib/housefile/server";
 import { cn } from "@/lib/utils";
+
+/** Select value that clears a stored category reassignment (back to the name rules). */
+const AUTO_CATEGORY = "__auto__";
 
 export const Route = createFileRoute("/app/book")({ component: PriceBookPage });
 
@@ -112,6 +118,18 @@ function PriceBookPage() {
       void q.refetch();
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not save"),
+  });
+
+  // R1.3: per-row category reassignment. Writes only price_book.work_category;
+  // null clears it so the automatic name-rule category applies again.
+  const reassignCategory = useMutation({
+    mutationFn: ({ id, workCategory }: { id: string; workCategory: WorkCategoryId | null }) =>
+      setPriceBookWorkCategory({ data: { id, work_category: workCategory } }),
+    onSuccess: (res) => {
+      toast.success(res.work_category ? "Category saved" : "Category set back to automatic");
+      void q.refetch();
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not change category"),
   });
 
   const remove = useMutation({
@@ -386,11 +404,45 @@ function PriceBookPage() {
                                   </div>
                                 </div>
 
-                                {/* Work category (by name rules; read-only) */}
-                                <div className="text-xs text-muted-foreground md:text-sm">
-                                  <span className="md:hidden">Category: </span>
-                                  {workCategoryLabel(currentCat)}
-                                </div>
+                                {/* Work category: stored reassignment if set, else name rules */}
+                                {canEdit ? (
+                                  <div>
+                                    <label className="sr-only" htmlFor={"cat-" + item.id}>
+                                      Work category for {displayName}
+                                    </label>
+                                    <select
+                                      id={"cat-" + item.id}
+                                      value={currentCat}
+                                      disabled={reassignCategory.isPending}
+                                      onChange={(e) => {
+                                        const next = e.target.value;
+                                        if (next === AUTO_CATEGORY) {
+                                          reassignCategory.mutate({ id: item.id, workCategory: null });
+                                        } else if (next !== currentCat) {
+                                          reassignCategory.mutate({
+                                            id: item.id,
+                                            workCategory: next as WorkCategoryId,
+                                          });
+                                        }
+                                      }}
+                                      className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                                    >
+                                      {storedWorkCategory(item.work_category) && (
+                                        <option value={AUTO_CATEGORY}>Automatic (by product name)</option>
+                                      )}
+                                      {WORK_CATEGORIES.map((c) => (
+                                        <option key={c.id} value={c.id}>
+                                          {c.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                ) : (
+                                  <div className="text-xs text-muted-foreground md:text-sm">
+                                    <span className="md:hidden">Category: </span>
+                                    {workCategoryLabel(currentCat)}
+                                  </div>
+                                )}
 
                                 {/* Unit / Cost / Sell */}
                                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm tabular-nums md:contents">

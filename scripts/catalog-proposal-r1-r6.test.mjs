@@ -407,3 +407,221 @@ test("R6: parseStreetViewStatus reads confirmation state from property_facts", (
   assert.equal(parseStreetViewStatus([{ field_key: STREET_VIEW_CONFIRM_FACT_KEY, value: "confirmed" }]), "confirmed");
   assert.equal(parseStreetViewStatus([{ field_key: STREET_VIEW_CONFIRM_FACT_KEY, value: "rejected" }]), "rejected");
 });
+
+// ---------------------------------------------------------------------------
+// R1.3: stored work category (price_book.work_category, migration 0067)
+// ---------------------------------------------------------------------------
+
+import { readdir as readdirAsync, readFile as readFileAsync } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { PGlite } from "@electric-sql/pglite";
+import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
+import { unaccent } from "@electric-sql/pglite/contrib/unaccent";
+
+const {
+  isUndefinedColumnError,
+  parseWorkCategoryInput,
+  storedWorkCategory,
+  WORK_CATEGORY_UNAVAILABLE_MESSAGE,
+} = await import("../src/lib/housefile/catalog.ts");
+const { updatePriceBookWorkCategory } = await import("../src/lib/housefile/price-book-category.ts");
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+const MIGRATION_0067 = "0067_price_book_work_category.sql";
+
+function toSql(run) {
+  const sql = async (strings, ...values) => {
+    let text = strings[0];
+    for (let i = 0; i < values.length; i += 1) text += "$" + (i + 1) + strings[i + 1];
+    return run(text, values);
+  };
+  sql.query = (text, params = []) => run(text, params);
+  return sql;
+}
+
+/** Local throwaway in-memory database with the repo migrations applied. */
+async function freshDb({ skip0067 = false } = {}) {
+  const pg = new PGlite({ parsers: { 20: Number, 1082: (v) => v }, extensions: { pg_trgm, unaccent } });
+  await pg.waitReady;
+  const dir = join(repoRoot, "migrations");
+  const names = (await readdirAsync(dir)).filter((f) => f.endsWith(".sql")).sort();
+  for (const name of names) {
+    if (skip0067 && name === MIGRATION_0067) continue;
+    await pg.exec(await readFileAsync(join(dir, name), "utf8"));
+  }
+  return { pg, sql: toSql(async (text, params) => (await pg.query(text, params)).rows), names };
+}
+
+async function seedCatalog(sql) {
+  for (const id of ["co_a", "co_b"]) {
+    await sql ` insert into companies (id, user_id, name, slug, email)
+      values (${id}, ${"user_" + id}, ${id}, ${id}, ${"office@" + id + ".example"}) `;
+  }
+  const rows = [
+    ["pb_a1", "co_a", null, "6 in. Seamless Aluminum Gutter"],
+    ["pb_a2", "co_a", null, "Interior Eggshell Paint"],
+    ["pb_sales", "co_a", "sales_1", "6 in. Seamless Aluminum Gutter"],
+    ["pb_b1", "co_b", null, "6 in. Seamless Aluminum Gutter"],
+  ];
+  for (const [id, company, owner, name] of rows) {
+    await sql ` insert into price_book (id, company_id, trade, slot, product_name, unit, cost, sell, owner_id)
+      values (${id}, ${company}, ${"gutters"}, ${"gutter"}, ${name}, ${"lf"}, ${4}, ${12}, ${owner}) `;
+  }
+}
+
+test("R1.3: migration 0067 adds a nullable work_category with no default and no backfill", async () => {
+  const sqlText = readFileSync(join(repoRoot, "migrations", MIGRATION_0067), "utf8");
+  const statements = sqlText.split("\n").filter((l) => l.trim() && !l.trim().startsWith("--")).join("\n").trim();
+  assert.equal(statements, "alter table price_book add column if not exists work_category text;");
+  const names = (await readdirAsync(join(repoRoot, "migrations"))).filter((f) => f.endsWith(".sql")).sort();
+  assert.equal(names.at(-1), MIGRATION_0067, "0067 is the next free number");
+
+  const { sql, pg } = await freshDb({ skip0067: true });
+  await seedCatalog(sql);
+  const before = await sql ` select * from price_book order by id `;
+  await pg.exec(sqlText);
+  await pg.exec(sqlText); // idempotent
+  const col = await sql ` select data_type, is_nullable, column_default from information_schema.columns
+    where table_name = 'price_book' and column_name = 'work_category' `;
+  assert.deepEqual(col, [{ data_type: "text", is_nullable: "YES", column_default: null }]);
+  const after = await sql ` select * from price_book order by id `;
+  assert.equal(after.length, before.length);
+  for (let i = 0; i < before.length; i += 1) {
+    const { work_category, ...rest } = after[i];
+    assert.equal(work_category, null, "existing rows stay null");
+    assert.deepEqual(rest, before[i], "existing columns unchanged");
+  }
+});
+
+test("R1.3: a stored work_category wins over the name rules when valid", () => {
+  const gutter = makeItem({ product_name: "6 in. Seamless Aluminum Gutter", trade: "gutters", slot: "gutter", sku: "jn:1" });
+  assert.equal(workCategoryForItem(gutter), "gutters");
+  assert.equal(workCategoryForItem({ ...gutter, work_category: "drainage" }), "drainage");
+  assert.equal(workCategoryForItem({ ...gutter, work_category: " Roofing " }), "roofing");
+  const groups = groupCatalogByCategory([{ ...gutter, work_category: "drainage" }]);
+  assert.deepEqual(groups.map((g) => g.category.id), ["drainage"]);
+});
+
+test("R1.3: null, blank, unknown or missing work_category falls back to the name rules", () => {
+  const paint = makeItem({ product_name: "Duration Exterior", trade: "paint", slot: "exterior_paint", sku: "SW 7008" });
+  const base = workCategoryForItem(paint);
+  assert.equal(base, "paint");
+  for (const wc of [null, undefined, "", "   ", "not_a_category", "cat:roofing"]) {
+    assert.equal(workCategoryForItem({ ...paint, work_category: wc }), base, String(wc));
+  }
+  assert.equal(storedWorkCategory("gutters"), "gutters");
+  assert.equal(storedWorkCategory("bogus"), null);
+  // Hydration: absent column reads as null.
+  assert.equal(hydrateBook({ ...paint }).work_category, null);
+  assert.equal(hydrateBook({ ...paint, work_category: "roofing" }).work_category, "roofing");
+});
+
+test("R1.3: the CSV category column uses the stored category when set", () => {
+  const gutter = makeItem({ product_name: "6 in. Seamless Aluminum Gutter", trade: "gutters", slot: "gutter", sku: "jn:1" });
+  const csvStored = exportCompleteCatalogCsv([{ ...gutter, work_category: "roofing" }]);
+  assert.match(csvStored.split("\r\n")[1], /^Roofing,/);
+  const csvNull = exportCompleteCatalogCsv([{ ...gutter, work_category: null }]);
+  assert.match(csvNull.split("\r\n")[1], /^Gutters,/);
+  const csvUnknown = exportCompleteCatalogCsv([{ ...gutter, work_category: "bogus" }]);
+  assert.match(csvUnknown.split("\r\n")[1], /^Gutters,/);
+});
+
+test("R1.3: reassignment updates only work_category and is scoped by company and owner", async () => {
+  const { sql } = await freshDb();
+  await seedCatalog(sql);
+  const snapshot = async () => sql ` select * from price_book order by id `;
+  const before = await snapshot();
+
+  const res = await updatePriceBookWorkCategory(sql, { id: "pb_a1", companyId: "co_a", ownerId: null, workCategory: "drainage" });
+  assert.deepEqual(res, { work_category: "drainage" });
+  const after = await snapshot();
+  for (const row of after) {
+    const prev = before.find((r) => r.id === row.id);
+    const { work_category, updated_at: _updatedAt, ...rest } = row;
+    const { work_category: _p, updated_at: _u, ...prevRest } = prev;
+    assert.deepEqual(rest, prevRest, row.id + ": trade, slot, prices, names, active unchanged");
+    assert.equal(work_category, row.id === "pb_a1" ? "drainage" : null, row.id);
+    assert.ok(!String(row.trade).startsWith("cat:"));
+  }
+  const stored = hydrateBook(after.find((r) => r.id === "pb_a1"));
+  assert.equal(workCategoryForItem(stored), "drainage");
+
+  // Another company cannot change co_a's row, and co_a cannot change co_b's row.
+  await assert.rejects(
+    updatePriceBookWorkCategory(sql, { id: "pb_a1", companyId: "co_b", ownerId: null, workCategory: "paint" }),
+    /Product not found/,
+  );
+  await assert.rejects(
+    updatePriceBookWorkCategory(sql, { id: "pb_b1", companyId: "co_a", ownerId: null, workCategory: "paint" }),
+    /Product not found/,
+  );
+  // Owner catalog scope cannot touch a sales-owned row, and vice versa.
+  await assert.rejects(
+    updatePriceBookWorkCategory(sql, { id: "pb_sales", companyId: "co_a", ownerId: null, workCategory: "paint" }),
+    /Product not found/,
+  );
+  await assert.rejects(
+    updatePriceBookWorkCategory(sql, { id: "pb_a1", companyId: "co_a", ownerId: "sales_1", workCategory: "paint" }),
+    /Product not found/,
+  );
+  await updatePriceBookWorkCategory(sql, { id: "pb_sales", companyId: "co_a", ownerId: "sales_1", workCategory: "siding" });
+  // Unknown category is rejected; nothing changes.
+  await assert.rejects(
+    updatePriceBookWorkCategory(sql, { id: "pb_a1", companyId: "co_a", ownerId: null, workCategory: "bogus" }),
+    /Unknown work category/,
+  );
+  assert.deepEqual(parseWorkCategoryInput(null), { ok: true, value: null });
+  assert.deepEqual(parseWorkCategoryInput(""), { ok: true, value: null });
+
+  // Clearing returns to null, so the name rules apply again.
+  await updatePriceBookWorkCategory(sql, { id: "pb_a1", companyId: "co_a", ownerId: null, workCategory: null });
+  const cleared = await snapshot();
+  const a1 = cleared.find((r) => r.id === "pb_a1");
+  assert.equal(a1.work_category, null);
+  assert.equal(workCategoryForItem(hydrateBook(a1)), "gutters");
+  assert.equal(cleared.find((r) => r.id === "pb_sales").work_category, "siding");
+  assert.equal(cleared.find((r) => r.id === "pb_b1").work_category, null);
+});
+
+test("R1.3: before migration 0067, reads work and reassignment returns a clear error", async () => {
+  const { sql } = await freshDb({ skip0067: true });
+  await seedCatalog(sql);
+  // Reads use select *, which works without the column.
+  const rows = await sql ` select * from price_book where company_id = ${"co_a"} and owner_id is null order by id `;
+  const items = rows.map(hydrateBook);
+  assert.ok(items.every((i) => i.work_category === null));
+  assert.equal(workCategoryForItem(items.find((i) => i.id === "pb_a1")), "gutters");
+  assert.equal(workCategoryForItem(items.find((i) => i.id === "pb_a2")), "paint");
+
+  let caught;
+  try {
+    await sql ` update price_book set work_category = 'paint' `;
+  } catch (err) {
+    caught = err;
+  }
+  assert.ok(caught, "undefined column error expected");
+  assert.equal(isUndefinedColumnError(caught), true);
+
+  await assert.rejects(
+    updatePriceBookWorkCategory(sql, { id: "pb_a1", companyId: "co_a", ownerId: null, workCategory: "paint" }),
+    (err) => err.message === WORK_CATEGORY_UNAVAILABLE_MESSAGE,
+  );
+  const unchanged = await sql ` select trade, slot, cost, sell, product_name, active from price_book where id = 'pb_a1' `;
+  assert.deepEqual(unchanged, [{ trade: "gutters", slot: "gutter", cost: 4, sell: 12, product_name: "6 in. Seamless Aluminum Gutter", active: true }]);
+});
+
+test("R1.3: Materials reassignment writes work_category only, never trade; proposals/templates don't copy it", () => {
+  const ui = readFileSync(new URL("../src/routes/app/book.tsx", import.meta.url), "utf8");
+  assert.match(ui, /setPriceBookWorkCategory\(\{ data: \{ id, work_category: workCategory \} \}\)/);
+  assert.doesNotMatch(ui, /cat:/);
+  const helper = readFileSync(new URL("../src/lib/housefile/price-book-category.ts", import.meta.url), "utf8");
+  const sets = [...helper.matchAll(/set ([^]*?) where/g)].map((m) => m[1]);
+  assert.equal(sets.length, 2);
+  for (const s of sets) assert.doesNotMatch(s, /\b(trade|slot|cost|sell|product_name|active)\s*=/);
+  // proposal_items.category still comes from the (decoded) trade, not work_category.
+  const lines = readFileSync(new URL("../src/lib/housefile/estimate-lines.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(lines, /work_category/);
+  const server = readFileSync(new URL("../src/lib/housefile/server.ts", import.meta.url), "utf8");
+  const proposalInserts = [...server.matchAll(/insert into (proposal_items|template_items)[^]*?`/g)].map((m) => m[0]);
+  for (const ins of proposalInserts) assert.doesNotMatch(ins, /work_category/);
+});

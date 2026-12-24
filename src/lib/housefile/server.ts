@@ -3964,6 +3964,32 @@ export const archivePriceBookItem = createServerFn({ method: "POST" })
     return { ok: true as const };
   });
 
+/**
+ * R1.3: shop reassignment of a Materials product's work category.
+ * Writes only price_book.work_category (plus updated_at), scoped to the company and,
+ * for sales catalogs, the sales owner's rows. null clears it so the name rules apply again.
+ * Never touches trade, slot, prices, names or active.
+ */
+export const setPriceBookWorkCategory = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { id: string; work_category: string | null }) => input)
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const { getSessionUser } = await import("@/lib/auth/verify.server");
+    const session = await getSessionUser();
+    const { company, role } = await requirePaidShop(sql, context.userId, session?.email);
+    const ownerId = catalogOwnerId(role, context.userId);
+    if (ownerId) await copyOwnerCatalogToSales(sql, company.id, ownerId);
+    const { updatePriceBookWorkCategory } = await import("./price-book-category");
+    const result = await updatePriceBookWorkCategory(sql, {
+      id: data.id,
+      companyId: company.id,
+      ownerId,
+      workCategory: data.work_category,
+    });
+    return { ok: true as const, work_category: result.work_category };
+  });
+
 export const importPriceBookCsv = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator((csv: string) => csv)

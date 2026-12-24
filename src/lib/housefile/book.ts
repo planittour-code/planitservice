@@ -62,6 +62,11 @@ export type PriceBookItem = {
   active: boolean;
   photo?: string | null;
   owner_id?: string | null;
+  /**
+   * R1.3: shop's stored work-category reassignment (price_book.work_category).
+   * Null/absent = use the name rules. Absent too when migration 0067 hasn't run.
+   */
+  work_category?: string | null;
 };
 
 export function parseBookPhoto(raw: unknown): string | null {
@@ -155,6 +160,8 @@ export function hydrateBook(row: PriceBookItem): PriceBookItem {
     ...row,
     // Defense in depth: a legacy "cat:<id>" marker is decoded before any reader sees trade.
     trade: plainTrade(row.trade),
+    // Absent column (migration 0067 not applied) reads as null -> name rules.
+    work_category: row.work_category?.trim() || null,
     cost: row.cost == null ? null : num(row.cost),
     sell: row.sell == null ? null : num(row.sell),
     warranty_years: row.warranty_years == null ? null : num(row.warranty_years),

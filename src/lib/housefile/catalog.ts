@@ -463,13 +463,56 @@ function tradeFallbackCategory(trade?: string | null): WorkCategoryId | null {
 
 /**
  * Resolves the shared work category for any price_book row.
+ * 0. A valid stored price_book.work_category (shop reassignment) wins.
  * 1. A legacy "cat:<id>" marker in trade (never written now) is still honoured as the category.
  * 2. Name-based rules place items by work type regardless of Painting Plus / Gutters Plus source.
  * 3. Non-import rows without a name match fall back to their trade; everything else -> General / Other.
  */
+/**
+ * R1.3: the shop's stored reassignment (price_book.work_category) when it is set and
+ * names a known category. Null, blank, unknown, or absent (migration 0067 not applied)
+ * returns null so the name rules decide.
+ */
+export function storedWorkCategory(value?: string | null): WorkCategoryId | null {
+  if (value == null) return null;
+  const id = String(value).trim().toLowerCase();
+  return VALID_CATEGORY_IDS.has(id) ? (id as WorkCategoryId) : null;
+}
+
+/**
+ * Validates a reassignment request. null or "" clears it (back to the name rules).
+ * Returns { ok: false } for anything that isn't a known category id.
+ */
+export function parseWorkCategoryInput(
+  value: unknown,
+): { ok: true; value: WorkCategoryId | null } | { ok: false } {
+  if (value == null) return { ok: true, value: null };
+  if (typeof value !== "string") return { ok: false };
+  const id = value.trim().toLowerCase();
+  if (!id) return { ok: true, value: null };
+  return VALID_CATEGORY_IDS.has(id) ? { ok: true, value: id as WorkCategoryId } : { ok: false };
+}
+
+/** True for Postgres undefined_column (42703), e.g. price_book.work_category before migration 0067. */
+export function isUndefinedColumnError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  if (code === "42703") return true;
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /column .*does not exist/i.test(msg);
+}
+
+export const WORK_CATEGORY_UNAVAILABLE_MESSAGE =
+  "Saving a category isn't available yet: the catalog update that adds stored categories hasn't been applied to the database. Products keep their automatic categories.";
+
 export function workCategoryForItem(
-  item: Pick<PriceBookItem, "product_name" | "trade" | "slot" | "sku" | "manufacturer">,
+  item: Pick<PriceBookItem, "product_name" | "trade" | "slot" | "sku" | "manufacturer"> & {
+    work_category?: string | null;
+  },
 ): WorkCategoryId {
+  // R1.3: a stored shop reassignment wins over the name rules when valid.
+  const stored = storedWorkCategory(item.work_category);
+  if (stored) return stored;
+
   const explicit = decodeCategoryTrade(item.trade);
   if (explicit) return explicit;
 
