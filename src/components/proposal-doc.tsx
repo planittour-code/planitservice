@@ -37,19 +37,35 @@ import { SalesSeatPicker } from "@/components/sales-seat-picker";
 import { QuoteAcceptanceWizard } from "@/components/quote-acceptance-wizard";
 import { SoldDateMover } from "@/components/shop-schedule";
 import {
+  cleanDisplayManufacturer,
+  cleanDisplayName,
+  cleanDisplaySku,
+} from "@/lib/housefile/catalog";
+import { formatLine, streetViewEmbed, streetViewLink } from "@/lib/housefile/geocode";
+import {
+  parseProposalLogos,
+  parseStreetViewStatus,
+  photosForProposalLine,
+  resolvedProposalLogos,
+  serializeProposalLogos,
+  type StreetViewStatus,
+} from "@/lib/housefile/proposal-media";
+import {
   acceptProposalPublic,
   addContractorMessage,
   addHomeownerMessage,
   draftCoverNote,
   listTeam,
   sendEstimateToHomeowner,
+  setPropertyStreetViewStatus,
+  standardizeAddress,
   reviseProposalPublic,
   updateProposalMeta,
   upsertProposalItem,
 } from "@/lib/housefile/server";
 import { sundayOfWeek } from "@/lib/housefile/maintain";
 import { estimateBrandLogo, parseTradeLogos, shopLogoChoices } from "@/lib/housefile/quote";
-import type { ProposalBundle, ProposalItem, ProposalMessage } from "@/lib/housefile/types";
+import type { PropertyPhoto, ProposalBundle, ProposalItem, ProposalMessage } from "@/lib/housefile/types";
 import { cn } from "@/lib/utils";
 
 export function ProposalTotals({
@@ -85,12 +101,18 @@ export function ProposalDoc({
 }) {
   const navigate = useNavigate();
   const { proposal, items, messages, property, company, house, salesReps } = bundle;
-  const brandLogo = estimateBrandLogo({
+  const parsedLogos = parseProposalLogos(proposal.logo_src);
+  const fallbackLogo = estimateBrandLogo({
     tradeLogos: parseTradeLogos(company.trade_logos),
     templateId: proposal.template_id,
     title: proposal.title,
     shopLogo: company.logo_src,
-    chosen: proposal.logo_src,
+    chosen: parsedLogos.primary,
+  });
+  const headerLogos = resolvedProposalLogos({
+    shopLogo: company.logo_src,
+    proposalLogoSrc: proposal.logo_src,
+    fallbackLogo,
   });
   const includedTotal = items.filter((i) => i.included).reduce((sum, i) => sum + i.qty * i.unit_price, 0);
   const payHref = mxPaymentUrl(normalizePaymentLink(proposal.payment_link || company.payment_link), {
@@ -195,23 +217,28 @@ export function ProposalDoc({
           </p>
         </div>
 
-        {mode === "contractor" && proposal.sent_at ? null : <EstimateHero bundle={bundle} />}
+        <EstimateHero bundle={bundle} mode={mode} onChanged={onChanged} />
 
-        <div className="flex items-center gap-3">
-          {brandLogo ? (
-            <img
-              src={brandLogo}
-              alt=""
-              className="size-14 shrink-0 rounded-lg object-contain shadow-[var(--shadow-border)]"
-            />
-          ) : (
-            <Mark className="size-14 shrink-0" />
-          )}
-          <div>
-            <p className="text-sm tracking-wide text-muted-foreground uppercase">
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card p-4 shadow-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            {headerLogos.length > 0 ? (
+              headerLogos.map((src, idx) => (
+                <img
+                  key={`${src.slice(0, 32)}-${idx}`}
+                  src={src}
+                  alt=""
+                  className="h-14 w-auto max-w-24 shrink-0 rounded-lg border border-border bg-background object-contain p-1"
+                />
+              ))
+            ) : (
+              <Mark className="size-14 shrink-0" />
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
               {mode === "homeowner" ? `Estimate from ${company.name}` : company.name}
             </p>
-            <p className="font-medium">{proposal.title}</p>
+            <h2 className="font-display text-xl font-semibold tracking-tight">{proposal.title}</h2>
           </div>
         </div>
 
@@ -220,13 +247,13 @@ export function ProposalDoc({
             <p className="max-w-2xl whitespace-pre-wrap text-base leading-relaxed">{proposal.cover_note}</p>
             {mode === "contractor" && proposal.sent_at && !locked ? (
               <p className="text-xs text-muted-foreground">
-                Already sent. Edits to the title or cover note reach the customer after you click Re-send estimate.
+                Already sent. Edits to the title or cover note reach the customer after you click "Send proofed final copy" below.
               </p>
             ) : null}
           </div>
         ) : mode === "contractor" && proposal.sent_at && !locked ? (
           <p className="text-xs text-muted-foreground">
-            Already sent. Edits to the title or cover note reach the customer after you click Re-send estimate.
+            Already sent. Edits to the title or cover note reach the customer after you click "Send proofed final copy" below.
           </p>
         ) : null}
 
@@ -287,6 +314,7 @@ export function ProposalDoc({
           <ProposalLine
             key={item.id}
             item={item}
+            housePhotos={house.photos}
             mode={editMode}
             token={proposal.share_token}
             proposalId={proposal.id}
@@ -430,19 +458,197 @@ export function ProposalDoc({
   );
 }
 
-function EstimateHero({ bundle }: { bundle: ProposalBundle }) {
+function EstimateHero({
+  bundle,
+  mode,
+  onChanged,
+}: {
+  bundle: ProposalBundle;
+  mode: "homeowner" | "contractor" | "accepted";
+  onChanged: () => void;
+}) {
   const p = bundle.property;
-  // The live address map / Street View stays image #1. Uploaded photos follow as
-  // #2, #3, ... A Featured photo the contractor picked leads the uploaded photos.
+  // Image #1: Live address map (with uploaded photos after it; featured photo leads uploaded photos).
   const photos = estimateGalleryPhotos(bundle.house.photos, bundle.proposal.cover_photo_src);
   return (
-    <LiveMapGallery
-      address={p.address_line}
-      city={p.city}
-      state={p.state}
-      zip={p.zip}
-      photos={photos}
-    />
+    <div className="space-y-3">
+      <LiveMapGallery
+        address={p.address_line}
+        city={p.city}
+        state={p.state}
+        zip={p.zip}
+        photos={photos}
+      />
+      <StreetViewConfirmCard
+        propertyId={p.id}
+        address={p.address_line}
+        city={p.city}
+        state={p.state}
+        zip={p.zip}
+        facts={bundle.house.facts}
+        mode={mode}
+        onChanged={onChanged}
+      />
+    </div>
+  );
+}
+
+/**
+ * Image #2: Live Google Street View of the front of the house.
+ * Per Google Maps Platform Terms of Service §3.2.3(a)-(b), Street View imagery
+ * is rendered live (never stored or cached) and only the shop's confirmation
+ * status is stored in property_facts. A rejected Street View is never shown to the customer.
+ */
+function StreetViewConfirmCard({
+  propertyId,
+  address,
+  city,
+  state,
+  zip,
+  facts,
+  mode,
+  onChanged,
+}: {
+  propertyId: string;
+  address: string;
+  city: string;
+  state: string;
+  zip: string;
+  facts: { field_key: string; value: string }[];
+  mode: "homeowner" | "contractor" | "accepted";
+  onChanged: () => void;
+}) {
+  const status = parseStreetViewStatus(facts);
+  const line = formatLine(address, city, state, zip);
+  const shouldShow = mode === "contractor" ? Boolean(address?.trim()) : status === "confirmed" && Boolean(address?.trim());
+
+  const geo = useQuery({
+    queryKey: ["proposal-sv-geo", line],
+    queryFn: () => standardizeAddress({ data: line }),
+    enabled: shouldShow,
+    staleTime: 300_000,
+  });
+
+  const setStatus = useMutation({
+    mutationFn: (next: StreetViewStatus) =>
+      setPropertyStreetViewStatus({ data: { propertyId, status: next } }),
+    onSuccess: (res) => {
+      toast.success(
+        res.status === "confirmed"
+          ? "Front-of-house Street View confirmed for customer preview"
+          : "Street View rejected — it will not be shown to the customer",
+      );
+      onChanged();
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not update Street View"),
+  });
+
+  if (!shouldShow) return null;
+
+  const lat = geo.data?.lat;
+  const lng = geo.data?.lng;
+  const hasCoords = typeof lat === "number" && typeof lng === "number";
+  const embedSrc = hasCoords ? streetViewEmbed(lat, lng) : null;
+  const externalHref = hasCoords
+    ? streetViewLink(lat, lng)
+    : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(line)}`;
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+            Image 2 · Front of house (Live Street View)
+          </span>
+          {mode === "contractor" && (
+            <span
+              className={cn(
+                "rounded-full px-2 py-0.5 text-xs font-medium",
+                status === "confirmed"
+                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                  : status === "rejected"
+                    ? "bg-destructive/15 text-destructive"
+                    : "bg-amber-500/15 text-amber-700 dark:text-amber-400",
+              )}
+            >
+              {status === "confirmed"
+                ? "Confirmed for customer"
+                : status === "rejected"
+                  ? "Rejected — hidden from customer"
+                  : "Needs confirmation"}
+            </span>
+          )}
+        </div>
+        <a
+          href={externalHref}
+          target="_blank"
+          rel="noreferrer"
+          className="text-xs font-medium underline underline-offset-4"
+        >
+          Open in Google Maps
+        </a>
+      </div>
+
+      {status === "rejected" && mode === "contractor" ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm text-muted-foreground">
+          <span>Street View rejected for this property. It is hidden from the customer proposal.</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={setStatus.isPending}
+            onClick={() => setStatus.mutate("confirmed")}
+          >
+            Re-enable & confirm
+          </Button>
+        </div>
+      ) : (
+        <>
+          <div className="relative aspect-[16/9] min-h-40 w-full bg-muted">
+            {embedSrc ? (
+              <iframe
+                title={`Live Google Street View of ${line}`}
+                src={embedSrc}
+                loading="lazy"
+                referrerPolicy="no-referrer-when-downgrade"
+                className="h-full w-full border-0"
+              />
+            ) : (
+              <div className="flex h-full items-center justify-center p-4 text-sm text-muted-foreground">
+                {geo.isLoading ? "Loading live Street View…" : "Street View coordinates unavailable for this address."}
+              </div>
+            )}
+          </div>
+          {mode === "contractor" && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-4 py-2.5">
+              <p className="text-xs text-muted-foreground">
+                Rendered live (not stored, per Google Maps Platform Terms). Confirm that this shows the right house before sending.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={status === "confirmed" ? "secondary" : "default"}
+                  disabled={setStatus.isPending}
+                  onClick={() => setStatus.mutate("confirmed")}
+                >
+                  {status === "confirmed" ? "Confirmed" : "Confirm front of house"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={setStatus.isPending}
+                  onClick={() => setStatus.mutate("rejected")}
+                >
+                  Reject
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 
@@ -456,11 +662,16 @@ function ContractorMeta({
   const [title, setTitle] = useState(bundle.proposal.title);
   const [cover, setCover] = useState(bundle.proposal.cover_note ?? "");
   const [photo, setPhoto] = useState<string | null>(bundle.proposal.cover_photo_src ?? null);
-  const [logo, setLogo] = useState<string | null>(bundle.proposal.logo_src ?? null);
+  const initialLogos = parseProposalLogos(bundle.proposal.logo_src);
+  const [logo, setLogo] = useState<string | null>(initialLogos.primary);
+  const [extraLogos, setExtraLogos] = useState<string[]>(initialLogos.extras);
   const logoChoices = shopLogoChoices(
     bundle.company.logo_src,
     parseTradeLogos(bundle.company.trade_logos),
   );
+  function toggleExtraLogo(src: string) {
+    setExtraLogos((prev) => (prev.includes(src) ? prev.filter((x) => x !== src) : [...prev, src]));
+  }
   const [pay, setPay] = useState(bundle.proposal.payment_link || bundle.company.payment_link || "");
   const [salesEmails, setSalesEmails] = useState(
     (bundle.salesReps ?? []).map((r) => r.email.trim().toLowerCase()).filter(Boolean).slice(0, 2),
@@ -480,17 +691,17 @@ function ContractorMeta({
         <Textarea id="pc" value={cover} onChange={(e) => setCover(e.target.value)} rows={4} />
       </div>
       <div className="space-y-2">
-        <Label>Logo on this estimate</Label>
+        <Label>Primary logo (sending shop is default)</Label>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={() => setLogo(null)}
             className={cn(
-              "h-7 rounded-md px-2 text-xs shadow-[var(--shadow-border)]",
+              "h-8 rounded-md px-2.5 text-xs shadow-[var(--shadow-border)]",
               logo === null ? "bg-primary text-primary-foreground" : "bg-card",
             )}
           >
-            Match the category
+            Sending shop default
           </button>
           {logoChoices.map((choice) => (
             <button
@@ -507,6 +718,35 @@ function ContractorMeta({
             </button>
           ))}
         </div>
+        {logoChoices.length > 1 && (
+          <div className="space-y-1.5 pt-1">
+            <p className="text-xs font-medium text-muted-foreground">
+              Extra logos for crossover jobs (per proposal — does not change shop default)
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {logoChoices
+                .filter((c) => c.src !== (logo ?? bundle.company.logo_src))
+                .map((choice) => {
+                  const active = extraLogos.includes(choice.src);
+                  return (
+                    <button
+                      key={`extra-${choice.src}`}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => toggleExtraLogo(choice.src)}
+                      className={cn(
+                        "flex items-center gap-2 rounded-md px-2 py-1 text-xs shadow-[var(--shadow-border)]",
+                        active ? "bg-primary text-primary-foreground" : "bg-card",
+                      )}
+                    >
+                      <img src={choice.src} alt="" className="h-6 w-auto max-w-12 rounded bg-background object-contain p-0.5" />
+                      <span>{active ? `Added: ${choice.label}` : `+ ${choice.label}`}</span>
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        )}
       </div>
       <div className="space-y-2">
         <Label>Featured photo</Label>
@@ -564,7 +804,7 @@ function ContractorMeta({
                 title,
                 coverNote: cover,
                 coverPhoto: photo,
-                logoSrc: logo,
+                logoSrc: serializeProposalLogos(logo, extraLogos),
                 paymentLink: pay,
                 salesEmails,
               },
@@ -774,17 +1014,26 @@ function SendEstimateBar({
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not send"),
   });
   return (
-    <div className="flex min-w-0 flex-col gap-3 rounded-xl bg-card p-4 shadow-[var(--shadow-border)]">
-      <p className="min-w-0 break-words text-sm text-muted-foreground">
-        Send this estimate to {email || "the homeowner"} and the office on this File.
-      </p>
+    <div className="flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-card p-4 shadow-xs">
+      <div className="space-y-1">
+        <p className="text-sm font-semibold">Send proofed final copy</p>
+        <p className="min-w-0 break-words text-xs text-muted-foreground">
+          {alreadySent
+            ? `Already sent. Clicking below sends an updated proofed final copy to ${email || "the homeowner"} and the office.`
+            : `Review the logo, map, Street View, lines, and notes above. Send this estimate to ${email || "the homeowner"} and the office as your proofed final copy.`}
+        </p>
+      </div>
       <Button
         type="button"
         className="w-full"
         disabled={send.isPending}
         onClick={() => send.mutate()}
       >
-        {send.isPending ? "Sending…" : alreadySent ? "Re-send estimate" : "Send estimate"}
+        {send.isPending
+          ? "Sending…"
+          : alreadySent
+            ? "Send proofed final copy again"
+            : "Send proofed final copy"}
       </Button>
     </div>
   );
@@ -1005,6 +1254,7 @@ function reviewTag(status?: string | null) {
 
 function ProposalLine({
   item,
+  housePhotos = [],
   mode,
   token,
   proposalId,
@@ -1014,6 +1264,7 @@ function ProposalLine({
   onChanged,
 }: {
   item: ProposalItem;
+  housePhotos?: readonly PropertyPhoto[];
   mode: "homeowner" | "contractor";
   token: string;
   proposalId: string;
@@ -1022,6 +1273,11 @@ function ProposalLine({
   canEdit?: boolean;
   onChanged: () => void;
 }) {
+  const linePhotos = photosForProposalLine(item, housePhotos);
+  const displayName = cleanDisplayName(item.name);
+  const displayMfg = cleanDisplayManufacturer(item.manufacturer);
+  const displayProduct = item.product_name ? cleanDisplayName(item.product_name) : null;
+  const displaySku = cleanDisplaySku(item.sku);
   const [noteOpen, setNoteOpen] = useState(false);
   const [note, setNote] = useState(item.homeowner_note ?? "");
   const [editing, setEditing] = useState(false);
@@ -1082,7 +1338,7 @@ function ProposalLine({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="font-medium">{item.name}</h3>
+            <h3 className="font-medium">{displayName}</h3>
             {item.optional && (
               <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
                 Optional
@@ -1097,22 +1353,35 @@ function ProposalLine({
           {item.description && <p className="text-sm text-muted-foreground">{item.description}</p>}
           {showQty ||
           (showProduct &&
-            (item.manufacturer ||
-              item.product_name ||
+            (displayMfg ||
+              displayProduct ||
               item.color ||
-              item.sku ||
+              displaySku ||
               (mode === "contractor" && item.unit_cost != null))) ? (
             <p className="text-xs text-muted-foreground">
               {showQty ? `${item.qty} ${item.unit}` : ""}
-              {showProduct && item.manufacturer ? `${showQty ? " · " : ""}${item.manufacturer}` : ""}
-              {showProduct && item.product_name ? ` ${item.product_name}` : ""}
+              {showProduct && displayMfg ? `${showQty ? " · " : ""}${displayMfg}` : ""}
+              {showProduct && displayProduct ? ` ${displayProduct}` : ""}
               {showProduct && item.color ? ` · ${item.color}` : ""}
-              {showProduct && item.sku ? ` · ${item.sku}` : ""}
+              {showProduct && displaySku ? ` · ${displaySku}` : ""}
               {mode === "contractor" && showProduct && item.unit_cost != null
                 ? ` · cost ${money(item.unit_cost)}`
                 : ""}
             </p>
           ) : null}
+          {linePhotos.length > 0 && (
+            <ul className="mt-2 flex flex-wrap gap-2" aria-label={`Photos for ${displayName}`}>
+              {linePhotos.map((ph) => (
+                <li key={ph.id}>
+                  <img
+                    src={ph.src}
+                    alt={ph.caption || displayName}
+                    className="h-20 w-28 rounded-lg border border-border object-cover shadow-xs"
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
           {showProduct && item.warranty_terms && (
             <p className="text-xs text-primary">
               Warranty

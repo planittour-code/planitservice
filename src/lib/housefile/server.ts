@@ -1,10 +1,19 @@
 import { createServerFn } from "@tanstack/react-start";
+import { linePhotoCategory, STREET_VIEW_CONFIRM_FACT_KEY, type StreetViewStatus } from "./proposal-media";
+import { isCategoryMarkerTrade, tradeForSave } from "./catalog";
+import { SLOT_BY_ID, type BookSlotId } from "./book";
 import { authMiddleware, optionalAuthMiddleware } from "@/lib/auth/middleware";
 import { dbSource, getSql, withTransaction, type Sql } from "@/lib/db";
 import {
   completeWorkOrderForProposal,
   ensureWorkOrder,
+  reopenWorkOrder,
   loadWorkOrderForProposal,
+  createNextVisitWorkOrder,
+  loadVisitSeries,
+  seriesFinished,
+  setProposalVisitCount,
+  type VisitSeries,
   setWorkOrderStatus,
   syncWorkOrderStartFromProposal,
   updateWorkOrderFields,
@@ -15,7 +24,13 @@ import {
   type WorkOrderPatch,
   type WorkOrderPublicStatus as WorkOrderPublicStatusLite,
 } from "./work-orders";
-import { addShopWorker, listShopWorkers, type ShopWorker, type ShopWorkersResult } from "./workers";
+import {
+  addShopWorker,
+  listShopWorkers,
+  setShopWorkerEmploymentType,
+  type ShopWorker,
+  type ShopWorkersResult,
+} from "./workers";
 import {
   addTeamMemberRecord,
   normalizeTeamRole,
@@ -485,24 +500,8 @@ async function copyOwnerCatalogToSales(sql: Sql, companyId: string, salesUserId:
   `;
   if (num(products[0]?.c) > 0) return;
 
-  const ownerBook = await sql<PriceBookItem>`
-    select * from price_book
-    where company_id = ${companyId} and owner_id is null and active = true
-  `;
-  for (const row of ownerBook) {
-    await sql`
-      insert into price_book (
-        id, company_id, trade, slot, manufacturer, product_name, sku, color, unit,
-        cost, sell, warranty_years, warranty_terms, description, photo, owner_id
-      ) values (
-        ${crypto.randomUUID()}, ${companyId}, ${row.trade}, ${row.slot}, ${row.manufacturer},
-        ${row.product_name}, ${row.sku}, ${row.color}, ${row.unit},
-        ${row.cost == null ? null : num(row.cost)}, ${row.sell == null ? null : num(row.sell)},
-        ${row.warranty_years == null ? null : num(row.warranty_years)}, ${row.warranty_terms},
-        ${row.description ?? null}, ${row.photo ?? null}, ${salesUserId}
-      )
-    `;
-  }
+  const { copyOwnerProductsToSalesCatalog } = await import("./price-book-category");
+  await copyOwnerProductsToSalesCatalog(sql, companyId, salesUserId);
 }
 
 async function companyFor(sql: Sql, userId: string, email?: string | null): Promise<Company> {
@@ -1477,7 +1476,7 @@ export const getDashboard = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','pending','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id and ph.category not like 'line:%' order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at
       from properties p
@@ -1611,7 +1610,7 @@ export const listShopIndex = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','pending','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id and ph.category not like 'line:%' order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at
       from properties p
@@ -1672,6 +1671,24 @@ export const listShopIndex = createServerFn({ method: "GET" })
       where j.company_id = ${company.id} and p.company_id = ${company.id}
       order by j.completed_at desc
     `;
+    // Work order state per job, so a reopened (warranty / go-back) job can stay in
+    // Open jobs after its month has been filed. Separate query: one row per
+    // proposal even when a service rider has several visit work orders (a visit
+    // that is reopened right now wins). Before migration 0068 this is skipped.
+    const woState = new Map<string, { status: string; reopened_at: string | Date | null }>();
+    try {
+      const woRows = await sql<{ proposal_id: string; status: string; reopened_at: string | Date | null }>`
+        select distinct on (w.proposal_id) w.proposal_id, w.status, w.reopened_at
+        from work_orders w
+        where w.company_id = ${company.id}
+        order by w.proposal_id,
+          (w.reopened_at is not null and w.status not in ('complete', 'cancelled')) desc,
+          w.created_at
+      `;
+      for (const w of woRows) woState.set(w.proposal_id, { status: w.status, reopened_at: w.reopened_at });
+    } catch (err) {
+      if ((err as { code?: string } | null)?.code !== "42703") throw err;
+    }
     const openWork: ShopWorkRow[] = proposalRows.map((row) => ({
       id: row.id,
       kind: "proposal",
@@ -1714,6 +1731,11 @@ export const listShopIndex = createServerFn({ method: "GET" })
       organization_name: row.organization_name ?? null,
       created_at: row.created_at,
       completed_at: row.completed_at,
+      work_order_status: (row.proposal_id && woState.get(row.proposal_id)?.status) || null,
+      work_order_reopened_at: (() => {
+        const at = row.proposal_id ? woState.get(row.proposal_id)?.reopened_at : null;
+        return at ? new Date(at).toISOString() : null;
+      })(),
     }));
     const work = [...namedInvites, ...openWork, ...completedWork];
     const clients = clientsFromHouses(houses);
@@ -2480,14 +2502,22 @@ export const createProposalFromWizard = createServerFn({ method: "POST" })
             warranty_terms: item.warranty_terms,
             option_id: null,
           }));
+    const createdItems: { id: string; name: string; sku: string | null; product_name: string | null }[] = [];
     for (const item of itemsToWrite) {
+      const itemId = crypto.randomUUID();
+      createdItems.push({
+        id: itemId,
+        name: item.name,
+        sku: item.sku ?? null,
+        product_name: item.product_name ?? null,
+      });
       await sql`
         insert into proposal_items (
           id, proposal_id, sort_order, name, description, qty, unit, unit_price, unit_cost,
           included, optional, category, manufacturer, product_name, sku, color,
           warranty_years, warranty_terms, option_id
         ) values (
-          ${crypto.randomUUID()}, ${proposalId}, ${item.sort_order}, ${item.name}, ${item.description},
+          ${itemId}, ${proposalId}, ${item.sort_order}, ${item.name}, ${item.description},
           ${item.qty}, ${item.unit}, ${item.unit_price}, ${item.unit_cost},
           ${item.included}, ${item.optional}, ${item.category}, ${item.manufacturer},
           ${item.product_name}, ${item.sku}, ${item.color}, ${item.warranty_years}, ${item.warranty_terms},
@@ -2527,14 +2557,39 @@ export const createProposalFromWizard = createServerFn({ method: "POST" })
       houseOrder += 1;
     }
 
+    const linkedItemIds = new Set<string>();
     for (const photo of estimatePhotos(estimate)) {
+      const capLower = photo.caption.trim().toLowerCase();
+      const matched = createdItems.find((ci) => ci.name.trim().toLowerCase() === capLower);
+      const category = matched ? linePhotoCategory(matched.id) : "job";
+      if (matched) linkedItemIds.add(matched.id);
       await sql`
         insert into property_photos (id, property_id, src, caption, category, uploaded_by)
         values (
           ${crypto.randomUUID()}, ${property.id}, ${photo.src},
-          ${photo.caption}, ${"job"}, ${"contractor"}
+          ${photo.caption}, ${category}, ${"contractor"}
         )
       `;
+    }
+    for (const ci of createdItems) {
+      if (linkedItemIds.has(ci.id)) continue;
+      const matchBook = book.find(
+        (b) =>
+          b.photo &&
+          ((ci.sku && b.sku && b.sku === ci.sku) ||
+            (ci.product_name && b.product_name.trim().toLowerCase() === ci.product_name.trim().toLowerCase()) ||
+            b.product_name.trim().toLowerCase() === ci.name.trim().toLowerCase()),
+      );
+      if (matchBook?.photo) {
+        linkedItemIds.add(ci.id);
+        await sql`
+          insert into property_photos (id, property_id, src, caption, category, uploaded_by)
+          values (
+            ${crypto.randomUUID()}, ${property.id}, ${matchBook.photo},
+            ${ci.name}, ${linePhotoCategory(ci.id)}, ${"contractor"}
+          )
+        `;
+      }
     }
 
     if (role === "owner") {
@@ -2714,6 +2769,26 @@ export const updateProposalMeta = createServerFn({ method: "POST" })
     return { ok: true as const };
   });
 
+export const setPropertyStreetViewStatus = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { propertyId: string; status: StreetViewStatus }) => input)
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const { getSessionUser } = await import("@/lib/auth/verify.server");
+    const session = await getSessionUser();
+    const { company } = await requirePaidShop(sql, context.userId, session?.email);
+    const prop = (
+      await sql<{ id: string }>`
+        select id from properties where id = ${data.propertyId} and company_id = ${company.id}
+      `
+    )[0];
+    if (!prop) throw new Error("Property not found");
+    const status: StreetViewStatus =
+      data.status === "confirmed" || data.status === "rejected" ? data.status : "pending";
+    await writeFacts(sql, prop.id, [{ fieldKey: STREET_VIEW_CONFIRM_FACT_KEY, value: status }]);
+    return { ok: true as const, status };
+  });
+
 export const upsertProposalItem = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(
@@ -2855,7 +2930,10 @@ export const completeProposal = createServerFn({ method: "POST" })
       await writeAcceptedWorkToFiles(tx, proposal);
       // One action: proposal -> completed and, if the shop opened one, WO -> complete.
       await completeWorkOrderForProposal(tx, company.id, proposal.id, actor);
-      await tx`update proposals set status = ${"completed"} where id = ${proposal.id} and company_id = ${company.id}`;
+      // Service rider series: completing one visit does not end the contract while later visits remain.
+      if (await seriesFinished(tx, company.id, proposal.id)) {
+        await tx`update proposals set status = ${"completed"} where id = ${proposal.id} and company_id = ${company.id}`;
+      }
     });
     const written = await sql<{ id: string }>`
       select id from jobs
@@ -3810,11 +3888,30 @@ export const upsertPriceBookItem = createServerFn({ method: "POST" })
     assertBookPrices({ slot: data.slot, product_name: product, cost, sell });
     const photo = parseBookPhoto(data.photo);
     const description = (data.description ?? "").trim() || null;
+    // Never store a "cat:" category marker in price_book.trade (it is read by quote lines,
+    // descriptions and source labels). A marker keeps the stored trade on update, or the
+    // slot's normal trade on insert.
+    let tradeToSave = data.trade;
+    if (isCategoryMarkerTrade(data.trade)) {
+      const slotTrade = SLOT_BY_ID[data.slot as BookSlotId]?.trade ?? "general";
+      let existingTrade: string | null | undefined;
+      if (data.id) {
+        const existing = ownerId
+          ? await sql<{ trade: string }>`
+              select trade from price_book where id = ${data.id} and company_id = ${company.id} and owner_id = ${ownerId}
+            `
+          : await sql<{ trade: string }>`
+              select trade from price_book where id = ${data.id} and company_id = ${company.id} and owner_id is null
+            `;
+        existingTrade = existing[0]?.trade ?? null;
+      }
+      tradeToSave = tradeForSave({ incoming: data.trade, existingTrade, slotTrade });
+    }
     if (data.id) {
       if (ownerId) {
         await sql`
           update price_book set
-            trade = ${data.trade},
+            trade = ${tradeToSave},
             slot = ${data.slot},
             manufacturer = ${data.manufacturer.trim() || null},
             product_name = ${product},
@@ -3833,7 +3930,7 @@ export const upsertPriceBookItem = createServerFn({ method: "POST" })
       } else {
         await sql`
           update price_book set
-            trade = ${data.trade},
+            trade = ${tradeToSave},
             slot = ${data.slot},
             manufacturer = ${data.manufacturer.trim() || null},
             product_name = ${product},
@@ -3858,7 +3955,7 @@ export const upsertPriceBookItem = createServerFn({ method: "POST" })
         id, company_id, trade, slot, manufacturer, product_name, sku, color, unit,
         cost, sell, warranty_years, warranty_terms, description, photo, owner_id
       ) values (
-        ${id}, ${company.id}, ${data.trade}, ${data.slot}, ${data.manufacturer.trim() || null},
+        ${id}, ${company.id}, ${tradeToSave}, ${data.slot}, ${data.manufacturer.trim() || null},
         ${product}, ${data.sku.trim() || null}, ${data.color.trim() || null}, ${data.unit.trim() || "ea"},
         ${cost}, ${sell}, ${years}, ${data.warranty_terms.trim() || null}, ${description}, ${photo}, ${ownerId}
       )
@@ -3887,6 +3984,32 @@ export const archivePriceBookItem = createServerFn({ method: "POST" })
       `;
     }
     return { ok: true as const };
+  });
+
+/**
+ * R1.3: shop reassignment of a Materials product's work category.
+ * Writes only price_book.work_category (plus updated_at), scoped to the company and,
+ * for sales catalogs, the sales owner's rows. null clears it so the name rules apply again.
+ * Never touches trade, slot, prices, names or active.
+ */
+export const setPriceBookWorkCategory = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { id: string; work_category: string | null }) => input)
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const { getSessionUser } = await import("@/lib/auth/verify.server");
+    const session = await getSessionUser();
+    const { company, role } = await requirePaidShop(sql, context.userId, session?.email);
+    const ownerId = catalogOwnerId(role, context.userId);
+    if (ownerId) await copyOwnerCatalogToSales(sql, company.id, ownerId);
+    const { updatePriceBookWorkCategory } = await import("./price-book-category");
+    const result = await updatePriceBookWorkCategory(sql, {
+      id: data.id,
+      companyId: company.id,
+      ownerId,
+      workCategory: data.work_category,
+    });
+    return { ok: true as const, work_category: result.work_category };
   });
 
 export const importPriceBookCsv = createServerFn({ method: "POST" })
@@ -4739,7 +4862,7 @@ export const getMyHouses = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id and ph.category not like 'line:%' order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at,
         (select pr.title from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised') order by pr.created_at desc limit 1) as open_title,
@@ -5216,7 +5339,7 @@ export const getHousehold = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id and ph.category not like 'line:%' order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at,
         (select pr.title from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised') order by pr.created_at desc limit 1) as open_title,
@@ -6902,7 +7025,7 @@ export const getPortfolio = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id and ph.category not like 'line:%' order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at,
         (select pr.title from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised') order by pr.created_at desc limit 1) as open_title,
@@ -7768,19 +7891,55 @@ async function shopForWorkOrders(userId: string) {
 
 export const getWorkOrderForProposal = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .validator((proposalId: string) => proposalId)
-  .handler(async ({ context, data: proposalId }): Promise<(WorkOrderBundle & JobNimbusPanelInfo) | null> => {
+  .validator((input: string | { proposalId: string; workOrderId?: string | null }) =>
+    typeof input === "string" ? { proposalId: input, workOrderId: null } : input,
+  )
+  .handler(
+    async ({
+      context,
+      data: { proposalId, workOrderId },
+    }): Promise<(WorkOrderBundle & JobNimbusPanelInfo & { series: VisitSeries }) | null> => {
     const { sql, company } = await shopForWorkOrders(context.userId);
     const owned = await sql<{ id: string }>`
       select id from proposals where id = ${proposalId} and company_id = ${company.id} limit 1
     `;
     if (!owned[0]) throw new Error("Proposal not found");
-    const bundle = await loadWorkOrderForProposal(sql, company.id, proposalId);
+    const bundle = await loadWorkOrderForProposal(sql, company.id, proposalId, workOrderId);
     if (!bundle) return null;
     // jobNimbusEnabled is false (and nothing JobNimbus is returned) for every
     // company other than Gutters Plus / Painting Plus.
     const jobNimbus = await jobNimbusPanelInfo(sql, company.id, bundle.workOrder, bundle.items);
-    return { ...bundle, ...jobNimbus };
+    const series = await loadVisitSeries(sql, company.id, proposalId);
+    return { ...bundle, ...jobNimbus, series };
+  });
+
+/** Series info for a sold proposal, even before its first work order exists. */
+export const getVisitSeries = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator((proposalId: string) => proposalId)
+  .handler(async ({ context, data: proposalId }): Promise<VisitSeries> => {
+    const { sql, company } = await shopForWorkOrders(context.userId);
+    return loadVisitSeries(sql, company.id, proposalId);
+  });
+
+/** Shop sets the contract's number of visits (the "of 3"). */
+export const setVisitCount = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { proposalId: string; visitCount: number | null }) => input)
+  .handler(async ({ context, data }): Promise<VisitSeries> => {
+    const { sql, company } = await shopForWorkOrders(context.userId);
+    await setProposalVisitCount(sql, company.id, data.proposalId, data.visitCount);
+    return loadVisitSeries(sql, company.id, data.proposalId);
+  });
+
+/** "Create next visit work order": a new WO for the next visit, never automatic. */
+export const createNextVisit = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { proposalId: string }) => input)
+  .handler(async ({ context, data }): Promise<{ workOrderId: string; visitIndex: number }> => {
+    const { company, actor } = await shopForWorkOrders(context.userId);
+    const wo = await withTransaction((tx) => createNextVisitWorkOrder(tx, company.id, data.proposalId, actor));
+    return { workOrderId: wo.id, visitIndex: wo.visit_index ?? 1 };
   });
 
 /** Assignment email via the shop's normal sender (mail.ts). Plain info, no link. */
@@ -7834,10 +7993,38 @@ export const listWorkers = createServerFn({ method: "GET" })
 /** "+ Add worker": saves name + email to the shop's worker list and returns it. */
 export const addWorker = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator((input: { name: string; email: string }) => input)
+  .validator((input: { name: string; email: string; employmentType?: string | null }) => input)
   .handler(async ({ context, data }): Promise<ShopWorker> => {
     const { sql, company } = await shopForWorkOrders(context.userId);
     return addShopWorker(sql, company.id, data);
+  });
+
+/** Mark a saved worker 1099 contractor or W2 employee (null clears it). */
+export const setWorkerEmploymentType = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { workerId: string; employmentType: string | null }) => {
+    if (!input?.workerId) throw new Error("Worker not found");
+    return input;
+  })
+  .handler(async ({ context, data }): Promise<ShopWorker> => {
+    const { sql, company } = await shopForWorkOrders(context.userId);
+    return setShopWorkerEmploymentType(sql, company.id, data.workerId, data.employmentType);
+  });
+
+/**
+ * "Reopen work order" on a completed WO: same WO goes back to In progress and
+ * becomes editable again; the proposal returns to accepted. Logged in Activity.
+ */
+export const reopenWorkOrderFn = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { workOrderId: string }) => {
+    if (!input?.workOrderId) throw new Error("Work order not found");
+    return input;
+  })
+  .handler(async ({ context, data }) => {
+    const { company, actor } = await shopForWorkOrders(context.userId);
+    const wo = await withTransaction((tx) => reopenWorkOrder(tx, company.id, data.workOrderId, actor));
+    return { ok: true as const, status: wo.status };
   });
 
 export const updateWorkOrderStatus = createServerFn({ method: "POST" })
