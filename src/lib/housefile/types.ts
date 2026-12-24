@@ -271,6 +271,9 @@ export type ShopWorkRow = {
   organization_name?: string | null;
   created_at: string;
   completed_at: string | null;
+  /** Job rows only: the proposal's work order status and last reopen time. */
+  work_order_status?: string | null;
+  work_order_reopened_at?: string | null;
 };
 
 export type ShopScheduleItem = {
