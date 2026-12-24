@@ -1,4 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
+import { linePhotoCategory, STREET_VIEW_CONFIRM_FACT_KEY, type StreetViewStatus } from "./proposal-media";
+import { isCategoryMarkerTrade, tradeForSave } from "./catalog";
+import { SLOT_BY_ID, type BookSlotId } from "./book";
 import { authMiddleware, optionalAuthMiddleware } from "@/lib/auth/middleware";
 import { dbSource, getSql, withTransaction, type Sql } from "@/lib/db";
 import {
@@ -497,24 +500,8 @@ async function copyOwnerCatalogToSales(sql: Sql, companyId: string, salesUserId:
   `;
   if (num(products[0]?.c) > 0) return;
 
-  const ownerBook = await sql<PriceBookItem>`
-    select * from price_book
-    where company_id = ${companyId} and owner_id is null and active = true
-  `;
-  for (const row of ownerBook) {
-    await sql`
-      insert into price_book (
-        id, company_id, trade, slot, manufacturer, product_name, sku, color, unit,
-        cost, sell, warranty_years, warranty_terms, description, photo, owner_id
-      ) values (
-        ${crypto.randomUUID()}, ${companyId}, ${row.trade}, ${row.slot}, ${row.manufacturer},
-        ${row.product_name}, ${row.sku}, ${row.color}, ${row.unit},
-        ${row.cost == null ? null : num(row.cost)}, ${row.sell == null ? null : num(row.sell)},
-        ${row.warranty_years == null ? null : num(row.warranty_years)}, ${row.warranty_terms},
-        ${row.description ?? null}, ${row.photo ?? null}, ${salesUserId}
-      )
-    `;
-  }
+  const { copyOwnerProductsToSalesCatalog } = await import("./price-book-category");
+  await copyOwnerProductsToSalesCatalog(sql, companyId, salesUserId);
 }
 
 async function companyFor(sql: Sql, userId: string, email?: string | null): Promise<Company> {
@@ -1489,7 +1476,7 @@ export const getDashboard = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','pending','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id and ph.category not like 'line:%' order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at
       from properties p
@@ -1623,7 +1610,7 @@ export const listShopIndex = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','pending','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id and ph.category not like 'line:%' order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at
       from properties p
@@ -2515,14 +2502,22 @@ export const createProposalFromWizard = createServerFn({ method: "POST" })
             warranty_terms: item.warranty_terms,
             option_id: null,
           }));
+    const createdItems: { id: string; name: string; sku: string | null; product_name: string | null }[] = [];
     for (const item of itemsToWrite) {
+      const itemId = crypto.randomUUID();
+      createdItems.push({
+        id: itemId,
+        name: item.name,
+        sku: item.sku ?? null,
+        product_name: item.product_name ?? null,
+      });
       await sql`
         insert into proposal_items (
           id, proposal_id, sort_order, name, description, qty, unit, unit_price, unit_cost,
           included, optional, category, manufacturer, product_name, sku, color,
           warranty_years, warranty_terms, option_id
         ) values (
-          ${crypto.randomUUID()}, ${proposalId}, ${item.sort_order}, ${item.name}, ${item.description},
+          ${itemId}, ${proposalId}, ${item.sort_order}, ${item.name}, ${item.description},
           ${item.qty}, ${item.unit}, ${item.unit_price}, ${item.unit_cost},
           ${item.included}, ${item.optional}, ${item.category}, ${item.manufacturer},
           ${item.product_name}, ${item.sku}, ${item.color}, ${item.warranty_years}, ${item.warranty_terms},
@@ -2562,14 +2557,39 @@ export const createProposalFromWizard = createServerFn({ method: "POST" })
       houseOrder += 1;
     }
 
+    const linkedItemIds = new Set<string>();
     for (const photo of estimatePhotos(estimate)) {
+      const capLower = photo.caption.trim().toLowerCase();
+      const matched = createdItems.find((ci) => ci.name.trim().toLowerCase() === capLower);
+      const category = matched ? linePhotoCategory(matched.id) : "job";
+      if (matched) linkedItemIds.add(matched.id);
       await sql`
         insert into property_photos (id, property_id, src, caption, category, uploaded_by)
         values (
           ${crypto.randomUUID()}, ${property.id}, ${photo.src},
-          ${photo.caption}, ${"job"}, ${"contractor"}
+          ${photo.caption}, ${category}, ${"contractor"}
         )
       `;
+    }
+    for (const ci of createdItems) {
+      if (linkedItemIds.has(ci.id)) continue;
+      const matchBook = book.find(
+        (b) =>
+          b.photo &&
+          ((ci.sku && b.sku && b.sku === ci.sku) ||
+            (ci.product_name && b.product_name.trim().toLowerCase() === ci.product_name.trim().toLowerCase()) ||
+            b.product_name.trim().toLowerCase() === ci.name.trim().toLowerCase()),
+      );
+      if (matchBook?.photo) {
+        linkedItemIds.add(ci.id);
+        await sql`
+          insert into property_photos (id, property_id, src, caption, category, uploaded_by)
+          values (
+            ${crypto.randomUUID()}, ${property.id}, ${matchBook.photo},
+            ${ci.name}, ${linePhotoCategory(ci.id)}, ${"contractor"}
+          )
+        `;
+      }
     }
 
     if (role === "owner") {
@@ -2747,6 +2767,26 @@ export const updateProposalMeta = createServerFn({ method: "POST" })
       `;
     }
     return { ok: true as const };
+  });
+
+export const setPropertyStreetViewStatus = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { propertyId: string; status: StreetViewStatus }) => input)
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const { getSessionUser } = await import("@/lib/auth/verify.server");
+    const session = await getSessionUser();
+    const { company } = await requirePaidShop(sql, context.userId, session?.email);
+    const prop = (
+      await sql<{ id: string }>`
+        select id from properties where id = ${data.propertyId} and company_id = ${company.id}
+      `
+    )[0];
+    if (!prop) throw new Error("Property not found");
+    const status: StreetViewStatus =
+      data.status === "confirmed" || data.status === "rejected" ? data.status : "pending";
+    await writeFacts(sql, prop.id, [{ fieldKey: STREET_VIEW_CONFIRM_FACT_KEY, value: status }]);
+    return { ok: true as const, status };
   });
 
 export const upsertProposalItem = createServerFn({ method: "POST" })
@@ -3848,11 +3888,30 @@ export const upsertPriceBookItem = createServerFn({ method: "POST" })
     assertBookPrices({ slot: data.slot, product_name: product, cost, sell });
     const photo = parseBookPhoto(data.photo);
     const description = (data.description ?? "").trim() || null;
+    // Never store a "cat:" category marker in price_book.trade (it is read by quote lines,
+    // descriptions and source labels). A marker keeps the stored trade on update, or the
+    // slot's normal trade on insert.
+    let tradeToSave = data.trade;
+    if (isCategoryMarkerTrade(data.trade)) {
+      const slotTrade = SLOT_BY_ID[data.slot as BookSlotId]?.trade ?? "general";
+      let existingTrade: string | null | undefined;
+      if (data.id) {
+        const existing = ownerId
+          ? await sql<{ trade: string }>`
+              select trade from price_book where id = ${data.id} and company_id = ${company.id} and owner_id = ${ownerId}
+            `
+          : await sql<{ trade: string }>`
+              select trade from price_book where id = ${data.id} and company_id = ${company.id} and owner_id is null
+            `;
+        existingTrade = existing[0]?.trade ?? null;
+      }
+      tradeToSave = tradeForSave({ incoming: data.trade, existingTrade, slotTrade });
+    }
     if (data.id) {
       if (ownerId) {
         await sql`
           update price_book set
-            trade = ${data.trade},
+            trade = ${tradeToSave},
             slot = ${data.slot},
             manufacturer = ${data.manufacturer.trim() || null},
             product_name = ${product},
@@ -3871,7 +3930,7 @@ export const upsertPriceBookItem = createServerFn({ method: "POST" })
       } else {
         await sql`
           update price_book set
-            trade = ${data.trade},
+            trade = ${tradeToSave},
             slot = ${data.slot},
             manufacturer = ${data.manufacturer.trim() || null},
             product_name = ${product},
@@ -3896,7 +3955,7 @@ export const upsertPriceBookItem = createServerFn({ method: "POST" })
         id, company_id, trade, slot, manufacturer, product_name, sku, color, unit,
         cost, sell, warranty_years, warranty_terms, description, photo, owner_id
       ) values (
-        ${id}, ${company.id}, ${data.trade}, ${data.slot}, ${data.manufacturer.trim() || null},
+        ${id}, ${company.id}, ${tradeToSave}, ${data.slot}, ${data.manufacturer.trim() || null},
         ${product}, ${data.sku.trim() || null}, ${data.color.trim() || null}, ${data.unit.trim() || "ea"},
         ${cost}, ${sell}, ${years}, ${data.warranty_terms.trim() || null}, ${description}, ${photo}, ${ownerId}
       )
@@ -3925,6 +3984,32 @@ export const archivePriceBookItem = createServerFn({ method: "POST" })
       `;
     }
     return { ok: true as const };
+  });
+
+/**
+ * R1.3: shop reassignment of a Materials product's work category.
+ * Writes only price_book.work_category (plus updated_at), scoped to the company and,
+ * for sales catalogs, the sales owner's rows. null clears it so the name rules apply again.
+ * Never touches trade, slot, prices, names or active.
+ */
+export const setPriceBookWorkCategory = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { id: string; work_category: string | null }) => input)
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const { getSessionUser } = await import("@/lib/auth/verify.server");
+    const session = await getSessionUser();
+    const { company, role } = await requirePaidShop(sql, context.userId, session?.email);
+    const ownerId = catalogOwnerId(role, context.userId);
+    if (ownerId) await copyOwnerCatalogToSales(sql, company.id, ownerId);
+    const { updatePriceBookWorkCategory } = await import("./price-book-category");
+    const result = await updatePriceBookWorkCategory(sql, {
+      id: data.id,
+      companyId: company.id,
+      ownerId,
+      workCategory: data.work_category,
+    });
+    return { ok: true as const, work_category: result.work_category };
   });
 
 export const importPriceBookCsv = createServerFn({ method: "POST" })
@@ -4777,7 +4862,7 @@ export const getMyHouses = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id and ph.category not like 'line:%' order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at,
         (select pr.title from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised') order by pr.created_at desc limit 1) as open_title,
@@ -5254,7 +5339,7 @@ export const getHousehold = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id and ph.category not like 'line:%' order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at,
         (select pr.title from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised') order by pr.created_at desc limit 1) as open_title,
@@ -6940,7 +7025,7 @@ export const getPortfolio = createServerFn({ method: "GET" })
         (select count(*)::int from property_photos ph where ph.property_id = p.id) as photo_count,
         (select count(*)::int from jobs j where j.property_id = p.id) as job_count,
         (select count(*)::int from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised')) as open_proposal_count,
-        (select ph.src from property_photos ph where ph.property_id = p.id order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
+        (select ph.src from property_photos ph where ph.property_id = p.id and ph.category not like 'line:%' order by case when ph.category = 'exterior' then 0 else 1 end, ph.created_at desc limit 1) as cover_src,
         (select j.title from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_title,
         (select j.completed_at from jobs j where j.property_id = p.id order by j.completed_at desc limit 1) as last_job_at,
         (select pr.title from proposals pr where pr.property_id = p.id and pr.status in ('draft','sent','revised') order by pr.created_at desc limit 1) as open_title,
