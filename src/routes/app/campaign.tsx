@@ -259,8 +259,7 @@ function CampaignPage() {
         {send.isPending ? "Sending…" : `Email ${picked.length || "selected"} customers`}
       </Button>
       <p className="text-center text-sm text-muted-foreground">
-        They keep the File (Standard). Request Estimates is Pro if they want other shops that offer
-        these same paid categories.
+        They keep the File (Standard). Request Estimates is free for homeowners. Commercial properties use a Pro account.
       </p>
         </>
       ) : null}
