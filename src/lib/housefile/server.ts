@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { linePhotoCategory, STREET_VIEW_CONFIRM_FACT_KEY, type StreetViewStatus } from "./proposal-media";
 import { authMiddleware, optionalAuthMiddleware } from "@/lib/auth/middleware";
 import { dbSource, getSql, withTransaction, type Sql } from "@/lib/db";
 import {
@@ -2480,14 +2481,22 @@ export const createProposalFromWizard = createServerFn({ method: "POST" })
             warranty_terms: item.warranty_terms,
             option_id: null,
           }));
+    const createdItems: { id: string; name: string; sku: string | null; product_name: string | null }[] = [];
     for (const item of itemsToWrite) {
+      const itemId = crypto.randomUUID();
+      createdItems.push({
+        id: itemId,
+        name: item.name,
+        sku: item.sku ?? null,
+        product_name: item.product_name ?? null,
+      });
       await sql`
         insert into proposal_items (
           id, proposal_id, sort_order, name, description, qty, unit, unit_price, unit_cost,
           included, optional, category, manufacturer, product_name, sku, color,
           warranty_years, warranty_terms, option_id
         ) values (
-          ${crypto.randomUUID()}, ${proposalId}, ${item.sort_order}, ${item.name}, ${item.description},
+          ${itemId}, ${proposalId}, ${item.sort_order}, ${item.name}, ${item.description},
           ${item.qty}, ${item.unit}, ${item.unit_price}, ${item.unit_cost},
           ${item.included}, ${item.optional}, ${item.category}, ${item.manufacturer},
           ${item.product_name}, ${item.sku}, ${item.color}, ${item.warranty_years}, ${item.warranty_terms},
@@ -2527,14 +2536,39 @@ export const createProposalFromWizard = createServerFn({ method: "POST" })
       houseOrder += 1;
     }
 
+    const linkedItemIds = new Set<string>();
     for (const photo of estimatePhotos(estimate)) {
+      const capLower = photo.caption.trim().toLowerCase();
+      const matched = createdItems.find((ci) => ci.name.trim().toLowerCase() === capLower);
+      const category = matched ? linePhotoCategory(matched.id) : "job";
+      if (matched) linkedItemIds.add(matched.id);
       await sql`
         insert into property_photos (id, property_id, src, caption, category, uploaded_by)
         values (
           ${crypto.randomUUID()}, ${property.id}, ${photo.src},
-          ${photo.caption}, ${"job"}, ${"contractor"}
+          ${photo.caption}, ${category}, ${"contractor"}
         )
       `;
+    }
+    for (const ci of createdItems) {
+      if (linkedItemIds.has(ci.id)) continue;
+      const matchBook = book.find(
+        (b) =>
+          b.photo &&
+          ((ci.sku && b.sku && b.sku === ci.sku) ||
+            (ci.product_name && b.product_name.trim().toLowerCase() === ci.product_name.trim().toLowerCase()) ||
+            b.product_name.trim().toLowerCase() === ci.name.trim().toLowerCase()),
+      );
+      if (matchBook?.photo) {
+        linkedItemIds.add(ci.id);
+        await sql`
+          insert into property_photos (id, property_id, src, caption, category, uploaded_by)
+          values (
+            ${crypto.randomUUID()}, ${property.id}, ${matchBook.photo},
+            ${ci.name}, ${linePhotoCategory(ci.id)}, ${"contractor"}
+          )
+        `;
+      }
     }
 
     if (role === "owner") {
@@ -2712,6 +2746,26 @@ export const updateProposalMeta = createServerFn({ method: "POST" })
       `;
     }
     return { ok: true as const };
+  });
+
+export const setPropertyStreetViewStatus = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { propertyId: string; status: StreetViewStatus }) => input)
+  .handler(async ({ context, data }) => {
+    const sql = await getSql();
+    const { getSessionUser } = await import("@/lib/auth/verify.server");
+    const session = await getSessionUser();
+    const { company } = await requirePaidShop(sql, context.userId, session?.email);
+    const prop = (
+      await sql<{ id: string }>`
+        select id from properties where id = ${data.propertyId} and company_id = ${company.id}
+      `
+    )[0];
+    if (!prop) throw new Error("Property not found");
+    const status: StreetViewStatus =
+      data.status === "confirmed" || data.status === "rejected" ? data.status : "pending";
+    await writeFacts(sql, prop.id, [{ fieldKey: STREET_VIEW_CONFIRM_FACT_KEY, value: status }]);
+    return { ok: true as const, status };
   });
 
 export const upsertProposalItem = createServerFn({ method: "POST" })

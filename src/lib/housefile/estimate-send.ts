@@ -23,7 +23,7 @@ export function assertEstimateSendable(status: string, resend: boolean) {
     throw new Error("The owner has to approve this quote before it can go to the homeowner.");
   }
   if (status === "sent" && !resend) {
-    throw new Error("This estimate was already sent. Use Re-send estimate to send it again.");
+    throw new Error("This estimate was already sent. Use Send proofed final copy again to send it again.");
   }
 }
 

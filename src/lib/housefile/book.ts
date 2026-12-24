@@ -1,5 +1,6 @@
 import { num } from "./format";
 import type { QuoteLine } from "./quote";
+import { cleanDisplayManufacturer, cleanDisplayName, cleanDisplaySku } from "./catalog";
 
 export type BookSlotId =
   | "interior_paint"
@@ -142,7 +143,10 @@ export function proposedCostKey(itemId: string) {
 }
 
 export function bookLabel(item: PriceBookItem) {
-  const bits = [item.manufacturer, item.product_name, item.color || item.sku].filter(Boolean);
+  const mfg = cleanDisplayManufacturer(item.manufacturer);
+  const name = cleanDisplayName(item.product_name);
+  const tag = item.color?.trim() || cleanDisplaySku(item.sku);
+  const bits = [mfg, name, tag].filter(Boolean);
   return bits.join(" · ");
 }
 
@@ -163,7 +167,7 @@ export function hydrateBook(row: PriceBookItem): PriceBookItem {
 export function productInvoiceDescription(item: PriceBookItem) {
   const extra = [
     item.color ? `Color: ${item.color}` : "",
-    item.sku ? `SKU ${item.sku}` : "",
+    cleanDisplaySku(item.sku) ? `SKU ${cleanDisplaySku(item.sku)}` : "",
     item.warranty_years ? `${item.warranty_years}-year warranty` : "",
     item.warranty_terms ?? "",
   ]

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Camera, X } from "lucide-react";
+import { Camera, ChevronDown, ChevronRight, Download, Search, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -16,16 +16,26 @@ import {
   parseMoney,
   priceIssues,
   slotsForOfferedWork,
-  workIdForSlot,
   type BookSlot,
   type BookSlotId,
   type PriceBookItem,
 } from "@/lib/housefile/book";
+import {
+  WORK_CATEGORIES,
+  cleanDisplayManufacturer,
+  cleanDisplayName,
+  cleanDisplaySku,
+  encodeCategoryTrade,
+  exportCompleteCatalogCsv,
+  groupCatalogByCategory,
+  workCategoryForItem,
+  type WorkCategoryId,
+} from "@/lib/housefile/catalog";
 import { money } from "@/lib/housefile/format";
 import { compressImage } from "@/lib/housefile/image";
 import { WorkKitEditor } from "@/components/work-kit-editor";
-import { shopCsvTemplate, workLabel } from "@/lib/housefile/kits";
-import { WORK_TYPES, workTypesFor } from "@/lib/housefile/quote";
+import { shopCsvTemplate } from "@/lib/housefile/kits";
+import { workTypesFor } from "@/lib/housefile/quote";
 import {
   archivePriceBookItem,
   getDashboard,
@@ -42,51 +52,43 @@ function PriceBookPage() {
   const q = useQuery({ queryKey: ["price-book"], queryFn: () => listPriceBook() });
   const dash = useQuery({ queryKey: ["dashboard"], queryFn: () => getDashboard() });
   const [filter, setFilter] = useState("");
+  const [openCategories, setOpenCategories] = useState<Set<WorkCategoryId>>(() => new Set());
   const [editing, setEditing] = useState<Partial<PriceBookItem> | "new" | null>(null);
   const [csv, setCsv] = useState("");
   const offered = dash.data ? workTypesFor(dash.data.company.trades) : [];
   const offeredSlots = useMemo(() => slotsForOfferedWork(offered.map((w) => w.id)), [offered]);
-  const offeredSlotIds = useMemo(() => new Set(offeredSlots.map((s) => s.id)), [offeredSlots]);
-  const offeredTrades = useMemo(() => new Set(offeredSlots.map((s) => s.trade)), [offeredSlots]);
 
-  const items = useMemo(() => {
-    const list = (q.data?.items ?? []).filter((i) => i.active !== false);
-    const scoped = dash.data
-      ? list.filter((i) => offeredSlotIds.has(i.slot) || offeredTrades.has(i.trade))
-      : [];
-    const f = filter.trim().toLowerCase();
-    if (!f) return scoped;
-    return scoped.filter((i) => bookLabel(i).toLowerCase().includes(f) || i.slot.includes(f) || i.trade.includes(f));
-  }, [q.data, filter, dash.data, offeredSlotIds, offeredTrades]);
+  // R1.4: Show every active price_book row across all categories, even if trade isn't in offered trades.
+  const activeItems = useMemo(
+    () => (q.data?.items ?? []).filter((i) => i.active !== false),
+    [q.data],
+  );
 
-  const grouped = useMemo(() => {
-    const map = new Map<string, PriceBookItem[]>();
-    const order = new Map(WORK_TYPES.map((work, i) => [work.name, i]));
-    for (const work of offered) map.set(work.name, []);
-    for (const item of items) {
-      const workId = workIdForSlot(item.slot);
-      const label = (workId && workLabel(workId)) || workLabel(item.trade) || item.trade || "Other";
-      const list = map.get(label) ?? [];
-      list.push(item);
-      map.set(label, list);
-    }
-    return [...map.entries()]
-      .filter(([, rows]) => rows.length > 0)
-      .sort((a, b) => (order.get(a[0]) ?? 99) - (order.get(b[0]) ?? 99));
-  }, [items, offered]);
+  // R1 & R2: Shared work categories across Painting Plus & Gutters Plus + one search across all categories.
+  const grouped = useMemo(
+    () => groupCatalogByCategory(activeItems, filter),
+    [activeItems, filter],
+  );
+
+  const visibleCount = useMemo(
+    () => grouped.reduce((sum, g) => sum + g.items.length, 0),
+    [grouped],
+  );
+
+  const isSearching = filter.trim().length > 0;
 
   const health = useMemo(() => {
     let missing = 0;
     let errors = 0;
     let warns = 0;
-    for (const item of items) {
+    for (const item of activeItems) {
       const issues = priceIssues(item);
       if (issues.some((i) => i.code === "missing_cost")) missing += 1;
       if (issues.some((i) => i.severity === "error")) errors += 1;
       else if (issues.some((i) => i.severity === "warn")) warns += 1;
     }
     return { missing, errors, warns };
-  }, [items]);
+  }, [activeItems]);
 
   const save = useMutation({
     mutationFn: (row: {
@@ -106,27 +108,53 @@ function PriceBookPage() {
       photo?: string | null;
     }) => upsertPriceBookItem({ data: row }),
     onSuccess: () => {
-      toast.success("Saved to materials");
+      toast.success("Product saved");
       setEditing(null);
       void q.refetch();
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not save"),
   });
 
-  const archive = useMutation({
-    mutationFn: (id: string) => archivePriceBookItem({ data: id }),
+  const reassignCategory = useMutation({
+    mutationFn: ({ item, categoryId }: { item: PriceBookItem; categoryId: WorkCategoryId }) =>
+      upsertPriceBookItem({
+        data: {
+          id: item.id,
+          trade: encodeCategoryTrade(categoryId),
+          slot: item.slot,
+          manufacturer: item.manufacturer ?? "",
+          product_name: item.product_name,
+          sku: item.sku ?? "",
+          color: item.color ?? "",
+          unit: item.unit,
+          cost: item.cost != null ? String(item.cost) : "",
+          sell: item.sell != null ? String(item.sell) : "",
+          warranty_years: item.warranty_years != null ? String(item.warranty_years) : "",
+          warranty_terms: item.warranty_terms ?? "",
+          description: item.description ?? "",
+          photo: item.photo ?? null,
+        },
+      }),
     onSuccess: () => {
-      toast.success("Removed");
+      toast.success("Category updated");
       void q.refetch();
     },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not remove"),
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not update category"),
+  });
+
+  const remove = useMutation({
+    mutationFn: (id: string) => archivePriceBookItem({ data: id }),
+    onSuccess: () => {
+      toast.success("Archived");
+      void q.refetch();
+    },
   });
 
   const upload = useMutation({
     mutationFn: () => importPriceBookCsv({ data: csv }),
     onSuccess: (res) => {
       toast.success(
-        res.kits
+        res.kits > 0
           ? `${res.count} catalog rows · ${res.kits} sub-categories`
           : `${res.count} rows in materials`,
       );
@@ -137,221 +165,373 @@ function PriceBookPage() {
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not import"),
   });
 
+  function toggleCategory(id: WorkCategoryId) {
+    setOpenCategories((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function expandAll() {
+    setOpenCategories(new Set(grouped.map((g) => g.category.id)));
+  }
+
+  function collapseAll() {
+    setOpenCategories(new Set());
+  }
+
+  function downloadCompleteList() {
+    const content = exportCompleteCatalogCsv(activeItems);
+    const blob = new Blob([content], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "planitservice-complete-catalog.csv";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast.success(`Downloaded ${activeItems.length} active products`);
+  }
+
   const canEdit = Boolean(q.data);
   const owner = q.data?.role === "owner";
   const editingId = editing && editing !== "new" ? editing.id : undefined;
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-end justify-between gap-3">
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-border pb-4">
         <div>
-          <h1 className="font-display text-2xl font-medium tracking-tight">Materials</h1>
+          <h1 className="font-display text-2xl font-semibold tracking-tight">Materials & Price Book</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Quotes pick a work category, then a pre-saved template. Cost and sell stay in the shop.
+            One shared catalog grouped by work type across every trade. Cost and sell stay in the shop.
             {!owner ? " Your changes stay on your page." : ""}
           </p>
         </div>
-        {canEdit && (
-          <Button type="button" onClick={() => setEditing("new")}>
-            Add a product
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={downloadCompleteList}
+            disabled={activeItems.length === 0}
+          >
+            <Download className="size-4" />
+            Download complete list ({activeItems.length})
           </Button>
-        )}
+          {canEdit && (
+            <Button type="button" onClick={() => setEditing("new")}>
+              Add a product
+            </Button>
+          )}
+        </div>
       </div>
 
       {canEdit && <WorkKitEditor owner={canEdit} />}
 
-      <div>
-        <h2 className="font-display text-lg font-medium">Products</h2>
-        <p className="text-sm text-muted-foreground">
-          What this shop buys and sells. Template lines can set a price.
-        </p>
-      </div>
-
-      {(health.errors > 0 || health.missing > 0 || health.warns > 0) && (
-        <p className="rounded-xl bg-card px-4 py-3 text-sm shadow-[var(--shadow-border)]">
-          {health.errors > 0 && (
-            <span className="text-destructive">
-              {health.errors} {health.errors === 1 ? "product has a bad price" : "products have bad prices"}
-              {". "}
-            </span>
-          )}
-          {health.missing > 0 && (
-            <span>
-              {health.missing} {health.missing === 1 ? "product has no cost" : "products have no cost"}
-              {". Sales will have to propose one."}
-            </span>
-          )}
-          {health.missing === 0 && health.warns > 0 && (
-            <span className="text-muted-foreground">
-              {health.warns} {health.warns === 1 ? "price looks off" : "prices look off"} for this kind of product.
-            </span>
-          )}
-        </p>
-      )}
-
-      <Input
-        placeholder="Filter by product or trade"
-        value={filter}
-        onChange={(e) => setFilter(e.target.value)}
-      />
-
-      {editing === "new" && canEdit && items.length > 0 && (
-        <BookForm
-          key="new"
-          initial={null}
-          slots={offeredSlots}
-          pending={save.isPending}
-          onCancel={() => setEditing(null)}
-          onSave={(row) => save.mutate(row)}
-        />
-      )}
-
-      <div className="space-y-3">
-        {grouped.map(([label, rows]) => (
-          <section key={label} className="space-y-2">
-            <h2 className="text-xs tracking-wide text-muted-foreground uppercase">{label}</h2>
-            <ul className="divide-y divide-border overflow-hidden rounded-xl bg-card shadow-[var(--shadow-border)]">
-              {rows.map((item) => (
-                <li
-                  key={item.id}
-                  className={cn(
-                    "min-w-0 overflow-hidden",
-                    editingId === item.id
-                      ? "bg-muted/70 p-3 ring-1 ring-inset ring-ring"
-                      : "flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between",
-                  )}
-                >
-                  {editingId === item.id && canEdit ? (
-                    <BookForm
-                      key={item.id}
-                      initial={item}
-                      slots={offeredSlots}
-                      pending={save.isPending}
-                      onCancel={() => setEditing(null)}
-                      onSave={(row) => save.mutate(row)}
-                    />
-                  ) : (
-                    <>
-                      <div className="flex min-w-0 items-start gap-3">
-                        {item.photo ? (
-                          <div className="relative isolate size-14 shrink-0 overflow-hidden rounded-md bg-muted shadow-[var(--shadow-border)]">
-                            <img src={item.photo} alt="" className="block size-full object-cover" />
-                          </div>
-                        ) : (
-                          <div className="grid size-14 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
-                            <Camera className="size-4" />
-                          </div>
-                        )}
-                        <div className="min-w-0">
-                          <p className="break-words font-medium">{bookLabel(item)}</p>
-                          {item.description ? (
-                            <p className="line-clamp-2 text-sm text-muted-foreground">{item.description}</p>
-                          ) : null}
-                          <p className="text-sm text-muted-foreground">
-                            Cost {item.cost == null ? "—" : money(item.cost)} / {item.unit}
-                            {item.sell != null ? ` · sell ${money(item.sell)}` : ""}
-                          </p>
-                          {priceIssues(item).map((issue) => (
-                            <p
-                              key={issue.code}
-                              className={
-                                issue.severity === "error"
-                                  ? "text-sm text-destructive"
-                                  : "text-sm text-muted-foreground"
-                              }
-                            >
-                              {issue.message}
-                            </p>
-                          ))}
-                        </div>
-                      </div>
-                      {canEdit && (
-                        <div className="flex flex-wrap gap-2">
-                          <ProductPhotoButton
-                            hasPhoto={Boolean(item.photo)}
-                            disabled={save.isPending}
-                            onPick={(photo) =>
-                              save.mutate({
-                                id: item.id,
-                                trade: item.trade,
-                                slot: item.slot,
-                                manufacturer: item.manufacturer ?? "",
-                                product_name: item.product_name,
-                                sku: item.sku ?? "",
-                                color: item.color ?? "",
-                                unit: item.unit,
-                                cost: item.cost == null ? "" : String(item.cost),
-                                sell: item.sell == null ? "" : String(item.sell),
-                                warranty_years: item.warranty_years == null ? "" : String(item.warranty_years),
-                                warranty_terms: item.warranty_terms ?? "",
-                                description: item.description ?? "",
-                                photo,
-                              })
-                            }
-                          />
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => setEditing(item)}
-                          >
-                            Edit
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => archive.mutate(item.id)}
-                          >
-                            Remove
-                          </Button>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </section>
-        ))}
-        {items.length === 0 && (
-          <div className="rounded-xl bg-card px-4 py-10 text-center shadow-[var(--shadow-border)]">
-            <p className="font-display text-xl font-medium">No materials yet.</p>
-            <p className="mx-auto mt-2 max-w-sm text-muted-foreground text-sm">
-              Add a product with cost and sell, or paste a CSV from the yard.
+      {/* Catalog Toolbar */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-semibold">Products by work category</h2>
+            <p className="text-sm text-muted-foreground">
+              {isSearching
+                ? `Showing ${visibleCount} matching ${visibleCount === 1 ? "product" : "products"} across ${grouped.length} ${grouped.length === 1 ? "category" : "categories"}.`
+                : `${activeItems.length} active products across ${grouped.length} work categories. Click any category to open its list.`}
             </p>
-            {canEdit && editing !== "new" && (
-              <Button type="button" className="mt-4" onClick={() => setEditing("new")}>
-                Add a product
+          </div>
+          {grouped.length > 0 && !isSearching && (
+            <div className="flex items-center gap-2 text-xs">
+              <Button type="button" variant="ghost" size="sm" onClick={expandAll}>
+                Expand all
               </Button>
+              <Button type="button" variant="ghost" size="sm" onClick={collapseAll}>
+                Collapse all
+              </Button>
+            </div>
+          )}
+        </div>
+
+        {(health.errors > 0 || health.missing > 0 || health.warns > 0) && (
+          <div className="rounded-lg border border-border bg-card px-4 py-3 text-sm">
+            {health.errors > 0 && (
+              <span className="font-medium text-destructive">
+                {health.errors}{" "}
+                {health.errors === 1 ? "product has a bad price" : "products have bad prices"}.{" "}
+              </span>
             )}
-            {canEdit && editing === "new" && (
-              <div className="mt-4 text-left">
-                <BookForm
-                  key="new"
-                  initial={null}
-                  slots={offeredSlots}
-                  pending={save.isPending}
-                  onCancel={() => setEditing(null)}
-                  onSave={(row) => save.mutate(row)}
-                />
-              </div>
+            {health.missing > 0 && (
+              <span>
+                {health.missing}{" "}
+                {health.missing === 1 ? "product has no cost" : "products have no cost"}. Sales will
+                propose one before sending.{" "}
+              </span>
+            )}
+            {health.missing === 0 && health.warns > 0 && (
+              <span className="text-muted-foreground">
+                {health.warns}{" "}
+                {health.warns === 1 ? "price looks off" : "prices look off"} for this kind of product.
+              </span>
             )}
           </div>
         )}
-      </div>
+
+        {/* Unified search across all categories */}
+        <div className="relative">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            aria-label="Search all products"
+            placeholder="Search all products by name, description, manufacturer, SKU, or category…"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            className="h-10 pl-9 pr-9"
+          />
+          {filter && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => setFilter("")}
+              className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
+            >
+              <X className="size-4" />
+            </button>
+          )}
+        </div>
+
+        {editing === "new" && canEdit && (
+          <BookForm
+            key="new"
+            initial={null}
+            slots={offeredSlots}
+            pending={save.isPending}
+            onCancel={() => setEditing(null)}
+            onSave={(row) => save.mutate(row)}
+          />
+        )}
+
+        {/* Category dropdowns (collapsed by default, auto-expanded while searching) */}
+        <div className="space-y-2.5">
+          {grouped.map(({ category, items: rows }) => {
+            const isOpen = isSearching || openCategories.has(category.id) || rows.some((r) => r.id === editingId);
+            return (
+              <section
+                key={category.id}
+                className="overflow-hidden rounded-xl border border-border bg-card shadow-xs"
+              >
+                <button
+                  type="button"
+                  aria-expanded={isOpen}
+                  onClick={() => toggleCategory(category.id)}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                >
+                  <span className="flex items-center gap-2.5">
+                    {isOpen ? (
+                      <ChevronDown className="size-4 text-muted-foreground" />
+                    ) : (
+                      <ChevronRight className="size-4 text-muted-foreground" />
+                    )}
+                    <span className="font-medium text-foreground">{category.label}</span>
+                  </span>
+                  <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
+                    {rows.length} {rows.length === 1 ? "item" : "items"}
+                  </span>
+                </button>
+
+                {isOpen && (
+                  <div className="border-t border-border">
+                    {/* Desktop table header */}
+                    <div className="hidden grid-cols-[minmax(0,2.2fr)_minmax(9rem,1fr)_5rem_6rem_6rem_auto] items-center gap-3 border-b border-border bg-muted/40 px-4 py-2 text-xs font-medium tracking-wide text-muted-foreground uppercase md:grid">
+                      <span>Product</span>
+                      <span>Category</span>
+                      <span>Unit</span>
+                      <span className="text-right">Cost</span>
+                      <span className="text-right">Sell</span>
+                      <span className="text-right">Actions</span>
+                    </div>
+                    <ul className="divide-y divide-border">
+                      {rows.map((item) => {
+                        const displayName = cleanDisplayName(item.product_name);
+                        const displayMfg = cleanDisplayManufacturer(item.manufacturer);
+                        const displaySku = cleanDisplaySku(item.sku);
+                        const currentCat = workCategoryForItem(item);
+                        const rowIssues = priceIssues(item);
+                        return (
+                          <li
+                            key={item.id}
+                            className={cn(
+                              "min-w-0",
+                              editingId === item.id ? "bg-muted/50 p-4" : "px-4 py-3 hover:bg-muted/20",
+                            )}
+                          >
+                            {editingId === item.id && canEdit ? (
+                              <BookForm
+                                key={item.id}
+                                initial={item}
+                                slots={offeredSlots}
+                                pending={save.isPending}
+                                onCancel={() => setEditing(null)}
+                                onSave={(row) => save.mutate(row)}
+                              />
+                            ) : (
+                              <div className="grid gap-3 md:grid-cols-[minmax(0,2.2fr)_minmax(9rem,1fr)_5rem_6rem_6rem_auto] md:items-center">
+                                {/* Product name, photo, metadata */}
+                                <div className="flex min-w-0 items-start gap-3">
+                                  {item.photo ? (
+                                    <img
+                                      src={item.photo}
+                                      alt=""
+                                      className="mt-0.5 size-10 shrink-0 rounded-md border border-border object-cover"
+                                    />
+                                  ) : null}
+                                  <div className="min-w-0">
+                                    <p className="truncate font-medium text-foreground">{displayName}</p>
+                                    {(displayMfg || item.color || displaySku) && (
+                                      <p className="truncate text-xs text-muted-foreground">
+                                        {[displayMfg, item.color, displaySku ? `SKU ${displaySku}` : null]
+                                          .filter(Boolean)
+                                          .join(" · ")}
+                                      </p>
+                                    )}
+                                    {item.description && (
+                                      <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
+                                        {item.description}
+                                      </p>
+                                    )}
+                                    {rowIssues[0] && (
+                                      <p
+                                        className={cn(
+                                          "mt-0.5 text-xs",
+                                          rowIssues[0].severity === "error"
+                                            ? "text-destructive"
+                                            : "text-amber-700 dark:text-amber-400",
+                                        )}
+                                      >
+                                        {rowIssues[0].message}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* Category reassignment */}
+                                <div>
+                                  <label className="sr-only" htmlFor={`cat-${item.id}`}>
+                                    Work category for {displayName}
+                                  </label>
+                                  <select
+                                    id={`cat-${item.id}`}
+                                    value={currentCat}
+                                    disabled={!canEdit || reassignCategory.isPending}
+                                    onChange={(e) =>
+                                      reassignCategory.mutate({
+                                        item,
+                                        categoryId: e.target.value as WorkCategoryId,
+                                      })
+                                    }
+                                    className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                                  >
+                                    {WORK_CATEGORIES.map((c) => (
+                                      <option key={c.id} value={c.id}>
+                                        {c.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                {/* Unit / Cost / Sell */}
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm tabular-nums md:contents">
+                                  <span className="text-xs text-muted-foreground md:text-sm">
+                                    <span className="md:hidden">Unit: </span>
+                                    {item.unit}
+                                  </span>
+                                  <span className="md:text-right">
+                                    <span className="text-xs text-muted-foreground md:hidden">Cost: </span>
+                                    {item.cost != null ? money(item.cost) : "—"}
+                                  </span>
+                                  <span className="font-medium md:text-right">
+                                    <span className="text-xs font-normal text-muted-foreground md:hidden">
+                                      Sell:{" "}
+                                    </span>
+                                    {item.sell != null ? money(item.sell) : "—"}
+                                  </span>
+                                </div>
+
+                                {/* Actions */}
+                                {canEdit && (
+                                  <div className="flex shrink-0 items-center justify-end gap-1.5">
+                                    <ProductPhotoButton
+                                      hasPhoto={Boolean(item.photo)}
+                                      disabled={save.isPending}
+                                      onPick={(photo) =>
+                                        save.mutate({
+                                          id: item.id,
+                                          trade: item.trade,
+                                          slot: item.slot,
+                                          manufacturer: item.manufacturer ?? "",
+                                          product_name: item.product_name,
+                                          sku: item.sku ?? "",
+                                          color: item.color ?? "",
+                                          unit: item.unit,
+                                          cost: item.cost != null ? String(item.cost) : "",
+                                          sell: item.sell != null ? String(item.sell) : "",
+                                          warranty_years:
+                                            item.warranty_years != null ? String(item.warranty_years) : "",
+                                          warranty_terms: item.warranty_terms ?? "",
+                                          description: item.description ?? "",
+                                          photo,
+                                        })
+                                      }
+                                    />
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => setEditing(item)}
+                                    >
+                                      Edit
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      onClick={() => remove.mutate(item.id)}
+                                    >
+                                      Archive
+                                    </Button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
+              </section>
+            );
+          })}
+
+          {!q.isLoading && grouped.length === 0 && (
+            <div className="rounded-xl border border-dashed border-border bg-card p-8 text-center text-sm text-muted-foreground">
+              {isSearching
+                ? `No products match "${filter.trim()}".`
+                : "No active products yet. Add a product or import a catalog CSV below."}
+            </div>
+          )}
+        </div>
+      </section>
 
       {canEdit && (
-        <section className="space-y-3">
-          <h2 className="font-display text-lg font-medium">Upload a CSV</h2>
-          <p className="text-sm text-muted-foreground">
-            One file for the catalog: work category, sub-category, line items, and materials.
-            Columns are work_category, sub_category, item, description, qty, unit,
-            manufacturer, product_name, sku, color, cost, sell, warranty_years, warranty_terms.
-            A kit row needs sub_category and item. A product row needs product_name. Both
-            can live on the same row. The older trade / product_name file still imports as
-            materials only.
-          </p>
+        <section className="space-y-3 rounded-xl border border-border bg-card p-5 shadow-xs">
+          <div>
+            <h2 className="font-display text-base font-semibold">Import catalog (CSV)</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              A kit row needs sub_category and item. A product row needs product_name. Both can live on
+              the same row. The older trade / product_name file still imports as materials only.
+            </p>
+          </div>
           <p className="text-sm text-muted-foreground">
             <button type="button" className="underline" onClick={() => setCsv(shopCsvTemplate())}>
               Paste the Gutters catalog
@@ -364,11 +544,15 @@ function PriceBookPage() {
           <textarea
             value={csv}
             onChange={(e) => setCsv(e.target.value)}
-            rows={8}
-            className="w-full rounded-md bg-card p-3 font-mono text-sm shadow-[var(--shadow-border)] outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            rows={6}
+            className="w-full rounded-md border border-input bg-background p-3 font-mono text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             placeholder="work_category,sub_category,item,description,qty,unit,manufacturer,product_name,sku,color,cost,sell,warranty_years,warranty_terms"
           />
-          <Button type="button" disabled={!csv.trim() || upload.isPending} onClick={() => upload.mutate()}>
+          <Button
+            type="button"
+            disabled={!csv.trim() || upload.isPending}
+            onClick={() => upload.mutate()}
+          >
             {upload.isPending ? "Importing…" : "Import catalog"}
           </Button>
         </section>
@@ -418,7 +602,17 @@ function BookForm({
     (initial?.slot as BookSlotId) || slotChoices[0]?.id || "gutter",
   );
   const def = BOOK_SLOTS.find((s) => s.id === slot) ?? slotChoices[0]!;
-  const [trade, setTrade] = useState(initial?.trade || def.trade);
+  const [categoryId, setCategoryId] = useState<WorkCategoryId>(() =>
+    initial?.product_name
+      ? workCategoryForItem({
+          product_name: initial.product_name,
+          trade: initial.trade ?? def.trade,
+          slot,
+          sku: initial.sku ?? null,
+          manufacturer: initial.manufacturer ?? null,
+        })
+      : "gutters",
+  );
   const [manufacturer, setManufacturer] = useState(initial?.manufacturer ?? "");
   const [product, setProduct] = useState(initial?.product_name ?? "");
   const [sku, setSku] = useState(initial?.sku ?? "");
@@ -426,7 +620,9 @@ function BookForm({
   const [unit, setUnit] = useState(initial?.unit || (initial ? def.unit : ""));
   const [cost, setCost] = useState(initial?.cost != null ? String(initial.cost) : "");
   const [sell, setSell] = useState(initial?.sell != null ? String(initial.sell) : "");
-  const [years, setYears] = useState(initial?.warranty_years != null ? String(initial.warranty_years) : "");
+  const [years, setYears] = useState(
+    initial?.warranty_years != null ? String(initial.warranty_years) : "",
+  );
   const [terms, setTerms] = useState(initial?.warranty_terms ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
   const [photo, setPhoto] = useState<string | null>(parseBookPhoto(initial?.photo));
@@ -457,16 +653,12 @@ function BookForm({
 
   return (
     <form
-      className="grid gap-3 rounded-xl bg-card p-4 shadow-[var(--shadow-border)] sm:grid-cols-2"
       onSubmit={(e) => {
         e.preventDefault();
-        check();
-        if (blockingPriceIssues({ slot, cost: parseMoney(cost), sell: parseMoney(sell) }).length) {
-          return;
-        }
+        if (check().some((i) => i.severity === "error")) return;
         onSave({
           id: initial?.id,
-          trade,
+          trade: encodeCategoryTrade(categoryId),
           slot,
           manufacturer,
           product_name: product,
@@ -481,101 +673,118 @@ function BookForm({
           photo,
         });
       }}
+      className="grid gap-3 rounded-xl border border-border bg-card p-4 shadow-xs sm:grid-cols-2"
     >
-      <p className="font-display text-lg font-medium sm:col-span-2">{heading}</p>
-      <div className="flex min-w-0 items-center gap-3 sm:col-span-2">
-        {photo ? (
-          <div className="relative isolate size-16 shrink-0 overflow-hidden rounded-md bg-muted shadow-[var(--shadow-border)]">
-            <img src={photo} alt="" className="block size-full object-cover" />
-            <button
-              type="button"
-              className="absolute top-0.5 right-0.5 z-10 grid size-6 place-items-center rounded-full bg-background/90 shadow-[var(--shadow-border)]"
-              aria-label="Remove photo"
-              onClick={() => setPhoto(null)}
-            >
-              <X className="size-3" />
-            </button>
-          </div>
-        ) : (
-          <div className="grid size-16 place-items-center rounded-md bg-muted text-muted-foreground">
-            <Camera className="size-5" />
-          </div>
-        )}
-        <Button type="button" size="sm" variant="outline" onClick={() => photoInput.current?.click()}>
-          <Camera className="size-4" />
-          {photo ? "Change photo" : "Add photo"}
-        </Button>
-        <input
-          ref={photoInput}
-          type="file"
-          accept="image/*"
-          className="sr-only"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            e.target.value = "";
-            if (!file) return;
-            void compressImage(file, 1000)
-              .then(setPhoto)
-              .catch((err) => toast.error(err instanceof Error ? err.message : "Could not read photo"));
-          }}
-        />
+      <p className="font-medium sm:col-span-2">{heading}</p>
+      <div className="space-y-0.5">
+        <Label htmlFor="book-category">Work category</Label>
+        <select
+          id="book-category"
+          value={categoryId}
+          onChange={(e) => setCategoryId(e.target.value as WorkCategoryId)}
+          className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          {WORK_CATEGORIES.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.label}
+            </option>
+          ))}
+        </select>
       </div>
-      <Field label="Manufacturer" value={manufacturer} onChange={setManufacturer} />
-      <Field label="Product" value={product} onChange={setProduct} />
-      <Field label="SKU" value={sku} onChange={setSku} />
-      <Field label="Color" value={color} onChange={setColor} />
-      <div className="space-y-0.5 sm:col-span-2">
-        <Label htmlFor="description">Description</Label>
-        <Textarea
-          id="description"
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          placeholder="This text fills the invoice line when the product is selected."
-          rows={3}
-          className="min-h-20"
-        />
-      </div>
+      <Field label="Product" value={product} onChange={setProduct} placeholder="6 in. K-Style Aluminum Gutter" />
+      <Field label="Manufacturer" value={manufacturer} onChange={setManufacturer} placeholder="Sherwin-Williams" />
+      <Field label="Color" value={color} onChange={setColor} placeholder="White" />
+      <Field label="SKU" value={sku} onChange={setSku} placeholder="SW-7008" />
       <Field
-        label="Units"
+        label="Unit"
         value={unit}
-        placeholder="ls, lf, ea, or sf"
         onChange={(v) => {
           setUnit(v);
           check(cost, sell, slot, v);
         }}
+        placeholder="lf, sf, sq, ea"
       />
       <Field
         label="Cost"
         value={cost}
-        placeholder="What you pay per unit"
         onChange={(v) => {
           setCost(v);
-          check(v, sell, slot, unit);
+          check(v, sell);
         }}
+        placeholder="0.00"
       />
       <Field
         label="Sell"
         value={sell}
-        placeholder="What you charge per unit"
         onChange={(v) => {
           setSell(v);
-          check(cost, v, slot, unit);
+          check(cost, v);
         }}
+        placeholder="0.00"
       />
-      <Field label="Warranty years" value={years} placeholder="Years" onChange={setYears} />
-      <p className="text-xs text-muted-foreground sm:col-span-2">
-        ls lump sum · lf linear foot · ea each · sf square foot
-      </p>
+      <Field label="Warranty years" value={years} onChange={setYears} placeholder="10" />
+      <Field label="Warranty terms" value={terms} onChange={setTerms} placeholder="Workmanship & material" />
       <div className="space-y-0.5 sm:col-span-2">
-        <Label htmlFor="terms">Warranty terms</Label>
-        <Input id="terms" value={terms} onChange={(e) => setTerms(e.target.value)} />
+        <Label htmlFor="book-description">Description</Label>
+        <Textarea
+          id="book-description"
+          rows={3}
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          placeholder="Scope text that lands on the proposal line"
+        />
+      </div>
+      <div className="space-y-1 sm:col-span-2">
+        <Label>Product photo</Label>
+        <div className="flex flex-wrap items-center gap-3">
+          {photo && (
+            <div className="relative">
+              <img
+                src={photo}
+                alt=""
+                className="size-16 rounded-md border border-border object-cover"
+              />
+              <button
+                type="button"
+                aria-label="Remove photo"
+                onClick={() => setPhoto(null)}
+                className="absolute -top-1.5 -right-1.5 rounded-full bg-card p-0.5 shadow"
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
+          )}
+          <Button type="button" size="sm" variant="outline" onClick={() => photoInput.current?.click()}>
+            <Camera className="size-4" />
+            {photo ? "Change photo" : "Add photo"}
+          </Button>
+          <input
+            ref={photoInput}
+            type="file"
+            accept="image/*"
+            className="sr-only"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (!file) return;
+              void compressImage(file, 1000)
+                .then(setPhoto)
+                .catch((err) => toast.error(err instanceof Error ? err.message : "Could not read photo"));
+            }}
+          />
+        </div>
       </div>
       {issues.length > 0 && (
-        <ul className="space-y-1 sm:col-span-2 text-sm">
+        <ul className="space-y-1 sm:col-span-2">
           {issues.map((issue) => (
             <li
               key={issue.code}
-              className={issue.severity === "error" ? "text-destructive" : "text-muted-foreground"}
+              className={cn(
+                "text-xs",
+                issue.severity === "error"
+                  ? "text-destructive"
+                  : "text-amber-700 dark:text-amber-400",
+              )}
             >
               {issue.message}
             </li>
@@ -621,7 +830,7 @@ function ProductPhotoButton({
         onClick={() => input.current?.click()}
       >
         <Camera className="size-4" />
-        {hasPhoto ? "Change photo" : "Add photo"}
+        <span className="hidden sm:inline">{hasPhoto ? "Photo" : "Photo"}</span>
       </Button>
       <input
         ref={input}
