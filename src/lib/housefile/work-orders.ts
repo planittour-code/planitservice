@@ -32,6 +32,10 @@ export type WorkOrder = {
   show_prices: boolean;
   created_at: string;
   updated_at: string;
+  /** When the work order was last reopened after completion (migration 0068). Null/absent = never. */
+  reopened_at?: string | null;
+  /** Visit number in a service rider series (migration 0069). 1 for one-off jobs and first visits. */
+  visit_index?: number | null;
 };
 
 export type WorkOrderItem = {
@@ -58,7 +62,7 @@ export type WorkOrderEvent = {
   work_order_id: string;
   company_id: string;
   actor: string;
-  kind: "created" | "status" | "updated" | "notified" | "notify_failed";
+  kind: "created" | "status" | "updated" | "notified" | "notify_failed" | "reopened";
   from_status: WorkOrderStatus | null;
   to_status: WorkOrderStatus | null;
   detail: string | null;
@@ -103,6 +107,34 @@ export function workOrderNumberLabel(number: number): string {
   return `WO-${String(number).padStart(4, "0")}`;
 }
 
+/**
+ * True while a work order is in its reopened (warranty / go-back) stretch:
+ * it was reopened after completion and has not been completed or cancelled since.
+ */
+export function isReopenedWorkOrder(wo: {
+  status: string;
+  reopened_at?: string | Date | null;
+}): boolean {
+  return Boolean(wo.reopened_at) && wo.status !== "complete" && wo.status !== "cancelled";
+}
+
+/** Albin: a reopened work order "could stay in que for 30 days". Counted from the day it was reopened. */
+export const REOPEN_QUEUE_DAYS = 30;
+
+/**
+ * Jobs page: a job whose work order is reopened stays in Open jobs even when the
+ * month it was filed under has closed. It stays there for at least 30 days from
+ * the reopen, and after that until the work order is completed or cancelled
+ * again (nothing auto-completes or auto-files it when the 30 days end).
+ */
+export function reopenedJobStaysInOpenJobs(row: {
+  work_order_status?: string | null;
+  work_order_reopened_at?: string | Date | null;
+}): boolean {
+  if (!row.work_order_reopened_at || !row.work_order_status) return false;
+  return isReopenedWorkOrder({ status: row.work_order_status, reopened_at: row.work_order_reopened_at });
+}
+
 export function nextWorkOrderStatuses(status: WorkOrderStatus): WorkOrderStatus[] {
   return NEXT[status] ?? [];
 }
@@ -143,8 +175,11 @@ export function isValidAssigneeEmail(value: string): boolean {
 }
 
 function hydrate(row: WorkOrder): WorkOrder {
+  const reopened = row.reopened_at;
   return {
     ...row,
+    reopened_at: reopened ? new Date(reopened as unknown as string | Date).toISOString() : null,
+    visit_index: row.visit_index == null ? 1 : Number(row.visit_index),
     number: Number(row.number),
     start_date: row.start_date ? String(row.start_date).slice(0, 10) : null,
     end_date: row.end_date ? String(row.end_date).slice(0, 10) : null,
@@ -177,8 +212,8 @@ export async function ensureWorkOrder(
   proposalId: string,
   actor: string,
 ): Promise<{ workOrder: WorkOrder; created: boolean } | null> {
-  const existing = await sql<WorkOrder>`select * from work_orders where proposal_id = ${proposalId} limit 1`;
-  if (existing[0]) return { workOrder: hydrate(existing[0]), created: false };
+  const existing = await firstWorkOrderForProposal(sql, proposalId);
+  if (existing) return { workOrder: existing, created: false };
   const proposal = (
     await sql<{
       id: string;
@@ -200,18 +235,20 @@ export async function ensureWorkOrder(
   if (!number) throw new Error("Shop not found");
   const status: WorkOrderStatus = proposal.status === "completed" ? "complete" : "scheduled";
   const id = crypto.randomUUID();
+  // ON CONFLICT DO NOTHING (no target) works both before 0069 (unique proposal_id)
+  // and after it (unique proposal_id + visit_index). The new row is always visit 1.
   const inserted = await sql<WorkOrder>`
     insert into work_orders (id, company_id, property_id, proposal_id, number, status, start_date)
     values (
       ${id}, ${proposal.company_id}, ${proposal.property_id}, ${proposal.id}, ${number},
       ${status}, ${proposal.scheduled_on ? String(proposal.scheduled_on).slice(0, 10) : null}::date
     )
-    on conflict (proposal_id) do nothing
+    on conflict do nothing
     returning *
   `;
   if (!inserted[0]) {
-    const raced = await sql<WorkOrder>`select * from work_orders where proposal_id = ${proposalId} limit 1`;
-    return raced[0] ? { workOrder: hydrate(raced[0]), created: false } : null;
+    const raced = await firstWorkOrderForProposal(sql, proposalId);
+    return raced ? { workOrder: raced, created: false } : null;
   }
   await sql`
     insert into work_order_items (
@@ -249,17 +286,46 @@ export async function loadWorkOrderForCompany(
   return loadBundle(sql, workOrder);
 }
 
-/** Shop's WO for one of its own proposals, or null when none exists yet. */
+/**
+ * The proposal's first work order (visit 1; the only one for a one-off job).
+ * Works before migration 0069 (no visit_index column) too.
+ */
+async function firstWorkOrderForProposal(
+  sql: Sql,
+  proposalId: string,
+  companyId?: string,
+): Promise<WorkOrder | null> {
+  const rows = (await visitsReady(sql))
+    ? companyId
+      ? await sql<WorkOrder>`select * from work_orders where proposal_id = ${proposalId} and company_id = ${companyId} order by visit_index, created_at limit 1`
+      : await sql<WorkOrder>`select * from work_orders where proposal_id = ${proposalId} order by visit_index, created_at limit 1`
+    : companyId
+      ? await sql<WorkOrder>`select * from work_orders where proposal_id = ${proposalId} and company_id = ${companyId} limit 1`
+      : await sql<WorkOrder>`select * from work_orders where proposal_id = ${proposalId} limit 1`;
+  return rows[0] ? hydrate(rows[0]) : null;
+}
+
+/**
+ * Shop's WO for one of its own proposals, or null when none exists yet.
+ * With several visits, returns visit 1 unless workOrderId picks another visit.
+ */
 export async function loadWorkOrderForProposal(
   sql: Sql,
   companyId: string,
   proposalId: string,
+  workOrderId?: string | null,
 ): Promise<WorkOrderBundle | null> {
-  const rows = await sql<WorkOrder>`
-    select * from work_orders where proposal_id = ${proposalId} and company_id = ${companyId} limit 1
-  `;
-  if (!rows[0]) return null;
-  return loadBundle(sql, hydrate(rows[0]));
+  if (workOrderId) {
+    const rows = await sql<WorkOrder>`
+      select * from work_orders
+      where id = ${workOrderId} and proposal_id = ${proposalId} and company_id = ${companyId} limit 1
+    `;
+    if (!rows[0]) return null;
+    return loadBundle(sql, hydrate(rows[0]));
+  }
+  const wo = await firstWorkOrderForProposal(sql, proposalId, companyId);
+  if (!wo) return null;
+  return loadBundle(sql, wo);
 }
 
 async function loadBundle(sql: Sql, workOrder: WorkOrder): Promise<WorkOrderBundle> {
@@ -289,9 +355,8 @@ export async function workOrderStatusForProposal(
   sql: Sql,
   proposalId: string,
 ): Promise<WorkOrderPublicStatus | null> {
-  const rows = await sql<WorkOrder>`
-    select number, status, start_date, end_date from work_orders where proposal_id = ${proposalId} limit 1
-  `;
+  const first = await firstWorkOrderForProposal(sql, proposalId);
+  const rows = first ? [first] : [];
   if (!rows[0]) return null;
   const wo = hydrate(rows[0]);
   return { number: wo.number, status: wo.status, start_date: wo.start_date, end_date: wo.end_date };
@@ -330,12 +395,44 @@ export async function setWorkOrderStatus(
       where id = ${wo.proposal_id} and company_id = ${companyId}
     `;
   }
-  if (to === "complete") {
+  if (to === "complete" && (await seriesFinished(sql, companyId, wo.proposal_id))) {
     await sql`
       update proposals set status = ${"completed"}
       where id = ${wo.proposal_id} and company_id = ${companyId}
     `;
   }
+  return hydrate(updated[0]);
+}
+
+/**
+ * Reopen a completed work order (warranty / go-back). Same work order, same
+ * number, proposal, property, line items, JobNimbus link and history: only the
+ * status moves back to an editable state (in_progress), reopened_at is stamped,
+ * the reopen is logged, and the proposal returns from completed to accepted so
+ * the two agree. Never creates a second work order. Scoped by company_id.
+ */
+export async function reopenWorkOrder(
+  sql: Sql,
+  companyId: string,
+  workOrderId: string,
+  actor: string,
+): Promise<WorkOrder> {
+  const wo = await ownedWorkOrder(sql, companyId, workOrderId);
+  if (wo.status !== "complete") {
+    throw new Error("Only a completed work order can be reopened.");
+  }
+  const updated = await sql<WorkOrder>`
+    update work_orders
+    set status = ${"in_progress"}, reopened_at = now(), updated_at = now()
+    where id = ${wo.id} and company_id = ${companyId} and status = ${"complete"}
+    returning *
+  `;
+  if (!updated[0]) throw new Error("Work order changed. Reload and try again.");
+  await logEvent(sql, wo, actor, "reopened", "complete", "in_progress", "Reopened: Complete → In progress");
+  await sql`
+    update proposals set status = ${"accepted"}
+    where id = ${wo.proposal_id} and company_id = ${companyId} and status = ${"completed"}
+  `;
   return hydrate(updated[0]);
 }
 
@@ -350,14 +447,20 @@ export async function completeWorkOrderForProposal(
   proposalId: string,
   actor: string,
 ): Promise<WorkOrder | null> {
-  const rows = await sql<WorkOrder>`
-    select * from work_orders where proposal_id = ${proposalId} and company_id = ${companyId} limit 1
-  `;
-  if (!rows[0]) return null;
-  const wo = hydrate(rows[0]);
-  if (wo.status === "cancelled") throw new Error("This work order was cancelled.");
-  if (wo.status === "complete") {
-    await sql`update proposals set status = ${"completed"} where id = ${proposalId} and company_id = ${companyId}`;
+  const all = await listVisitWorkOrders(sql, companyId, proposalId);
+  if (!all[0]) return null;
+  // One-off: the only WO. Series: the earliest visit still open; if none is open, the last visit.
+  const wo =
+    all.length === 1
+      ? all[0]
+      : (all.find((w) => w.status !== "complete" && w.status !== "cancelled") ?? all[all.length - 1]!);
+  if (wo.status === "cancelled" && all.every((w) => w.status === "cancelled")) {
+    throw new Error("This work order was cancelled.");
+  }
+  if (wo.status === "complete" || wo.status === "cancelled") {
+    if (await seriesFinished(sql, companyId, proposalId)) {
+      await sql`update proposals set status = ${"completed"} where id = ${proposalId} and company_id = ${companyId}`;
+    }
     return wo;
   }
   return setWorkOrderStatus(sql, companyId, wo.id, "complete", actor);
@@ -556,7 +659,11 @@ export async function updateWorkOrderFields(
 
   const changes: string[] = [];
   if (assignee !== wo.assignee_email) {
-    changes.push(`assignee: ${assignee ?? "none"}`);
+    changes.push(
+      isReopenedWorkOrder(wo)
+        ? `reassigned: ${wo.assignee_email ?? "none"} → ${assignee ?? "none"}`
+        : `assignee: ${assignee ?? "none"}`,
+    );
   }
   if (startDate !== wo.start_date) changes.push(`start: ${startDate ?? "none"}`);
   if (endDate !== wo.end_date) changes.push(`end: ${endDate ?? "none"}`);
@@ -592,10 +699,7 @@ export async function syncWorkOrderStartFromProposal(
   scheduledOn: string,
   actor: string,
 ): Promise<void> {
-  const rows = await sql<WorkOrder>`
-    select * from work_orders where proposal_id = ${proposalId} and company_id = ${companyId} limit 1
-  `;
-  const wo = rows[0] ? hydrate(rows[0]) : null;
+  const wo = await firstWorkOrderForProposal(sql, proposalId, companyId);
   if (!wo || wo.status === "complete" || wo.status === "cancelled") return;
   const day = isoDate(scheduledOn);
   if (!day || day === wo.start_date) return;
@@ -605,4 +709,234 @@ export async function syncWorkOrderStartFromProposal(
     where id = ${wo.id} and company_id = ${companyId}
   `;
   await logEvent(sql, wo, actor, "updated", null, null, `Changed start: ${day}`);
+}
+
+// ---------------------------------------------------------------------------
+// Service rider / maintenance plan visits (migration 0069).
+// A one-off proposal keeps exactly one work order (visit 1). A contract with
+// several visits can have one work order per visit, each its own row with its
+// own number, worker, dates, status, notes and JobNimbus link, all tied to the
+// same proposal and property. Later visits are only created when the shop asks;
+// nothing here creates them automatically.
+
+/** True once migration 0069 (work_orders.visit_index, proposals.visit_count) is applied. */
+export async function visitsReady(sql: Sql): Promise<boolean> {
+  const rows = await sql<{ n: number }>`
+    select count(*)::int as n from information_schema.columns
+    where table_schema = current_schema()
+      and ((table_name = 'work_orders' and column_name = 'visit_index')
+        or (table_name = 'proposals' and column_name = 'visit_count'))
+  `;
+  return Number(rows[0]?.n ?? 0) === 2;
+}
+
+const WORD_NUMBERS: Record<string, number> = {
+  one: 1,
+  two: 2,
+  twice: 2,
+  three: 3,
+  four: 4,
+  quarterly: 4,
+  five: 5,
+  six: 6,
+  semi: 2,
+};
+
+/**
+ * Reads the contract's visits per year from its text, e.g.
+ * "3 Cleans per Year", "3 x a year", "3 Gutter Cleans", "twice a year".
+ * Returns null when the text doesn't say.
+ */
+export function visitCountFromText(texts: (string | null | undefined)[]): number | null {
+  const text = texts.filter(Boolean).join("\n").toLowerCase();
+  if (!text) return null;
+  const num = "(\\d{1,2}|one|two|three|four|five|six|twice)";
+  const patterns = [
+    new RegExp(`${num}\\s*(?:x\\s*)?(?:cleans?|cleanings?|visits?|services?)?\\s*(?:per|a|each|/)\\s*(?:year|yr|annum)\\b`),
+    new RegExp(`${num}\\s+(?:gutter\\s+)?(?:cleans|cleanings|visits)\\b`),
+  ];
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (m) {
+      const raw = m[1]!;
+      const n = /^\d+$/.test(raw) ? Number(raw) : WORD_NUMBERS[raw];
+      if (n && n >= 1 && n <= 52) return n;
+    }
+  }
+  if (/\bquarterly\b/.test(text)) return 4;
+  if (/\b(twice|two times)\s+(a|per)\s+year\b|\bsemi-?annual/.test(text)) return 2;
+  return null;
+}
+
+export type VisitSeries = {
+  /** False until migration 0069 is applied. */
+  ready: boolean;
+  /** The contract's number of visits, or null when unknown. */
+  visitCount: number | null;
+  /** Where visitCount came from. */
+  source: "set" | "contract" | null;
+  visits: { id: string; number: number; visit_index: number; status: WorkOrderStatus }[];
+};
+
+async function proposalVisitTexts(sql: Sql, companyId: string, proposalId: string) {
+  const p = (
+    await sql<{ id: string; title: string | null; cover_note: string | null }>`
+      select id, title, cover_note from proposals where id = ${proposalId} and company_id = ${companyId} limit 1
+    `
+  )[0];
+  if (!p) throw new Error("Proposal not found");
+  const items = await sql<{ name: string | null; description: string | null }>`
+    select name, description from proposal_items where proposal_id = ${proposalId} and included = true order by sort_order
+  `;
+  return [p.title, p.cover_note, ...items.flatMap((i) => [i.name, i.description])];
+}
+
+/** All work orders of a proposal, in visit order. */
+export async function listVisitWorkOrders(sql: Sql, companyId: string, proposalId: string): Promise<WorkOrder[]> {
+  const rows = (await visitsReady(sql))
+    ? await sql<WorkOrder>`
+        select * from work_orders where proposal_id = ${proposalId} and company_id = ${companyId}
+        order by visit_index, created_at
+      `
+    : await sql<WorkOrder>`
+        select * from work_orders where proposal_id = ${proposalId} and company_id = ${companyId}
+        order by created_at
+      `;
+  return rows.map(hydrate);
+}
+
+export async function loadVisitSeries(sql: Sql, companyId: string, proposalId: string): Promise<VisitSeries> {
+  const ready = await visitsReady(sql);
+  const visits = (await listVisitWorkOrders(sql, companyId, proposalId)).map((w) => ({
+    id: w.id,
+    number: w.number,
+    visit_index: w.visit_index ?? 1,
+    status: w.status,
+  }));
+  if (!ready) return { ready, visitCount: null, source: null, visits };
+  const stored = (
+    await sql<{ visit_count: number | null }>`
+      select visit_count from proposals where id = ${proposalId} and company_id = ${companyId} limit 1
+    `
+  )[0]?.visit_count;
+  if (stored != null) return { ready, visitCount: Number(stored), source: "set", visits };
+  const fromText = visitCountFromText(await proposalVisitTexts(sql, companyId, proposalId));
+  return { ready, visitCount: fromText, source: fromText ? "contract" : null, visits };
+}
+
+/** "2 of 3" for a visit in a series; null for a one-off job or unknown total. */
+export function visitLabel(visitIndex: number | null | undefined, visitCount: number | null | undefined): string | null {
+  if (!visitCount || visitCount <= 1) return null;
+  return `${visitIndex ?? 1} of ${visitCount}`;
+}
+
+/**
+ * Shop sets the contract's number of visits. Scoped by company_id.
+ */
+export async function setProposalVisitCount(
+  sql: Sql,
+  companyId: string,
+  proposalId: string,
+  visitCount: number | null,
+): Promise<void> {
+  if (!(await visitsReady(sql))) throw new Error("Visit tracking is not available yet.");
+  let n: number | null = null;
+  if (visitCount != null) {
+    n = Math.trunc(Number(visitCount));
+    if (!Number.isFinite(n) || n < 1 || n > 52) throw new Error("Enter the number of visits (1 to 52).");
+  }
+  const rows = await sql<{ id: string }>`
+    update proposals set visit_count = ${n}
+    where id = ${proposalId} and company_id = ${companyId}
+    returning id
+  `;
+  if (!rows[0]) throw new Error("Proposal not found");
+}
+
+/**
+ * True when the proposal can be marked completed: a one-off job, or a series
+ * whose every visit (1..visit count) has a completed work order. Before 0069
+ * this is always true, as before.
+ */
+export async function seriesFinished(sql: Sql, companyId: string, proposalId: string): Promise<boolean> {
+  if (!(await visitsReady(sql))) return true;
+  const series = await loadVisitSeries(sql, companyId, proposalId);
+  const total = series.visitCount ?? 1;
+  const maxIndex = Math.max(1, ...series.visits.map((v) => v.visit_index));
+  if (total <= 1 && maxIndex <= 1 && series.visits.length <= 1) return true;
+  const need = Math.max(total, maxIndex);
+  for (let i = 1; i <= need; i += 1) {
+    const v = series.visits.find((x) => x.visit_index === i);
+    if (!v || v.status !== "complete") return false;
+  }
+  return true;
+}
+
+/**
+ * "Create next visit work order": a NEW work order for the next visit of a
+ * service rider contract, with its own number, line-item snapshot and history.
+ * Only for contracts with more than one visit, and never beyond the visit count.
+ * A one-off proposal is refused, so it keeps exactly one work order.
+ */
+export async function createNextVisitWorkOrder(
+  sql: Sql,
+  companyId: string,
+  proposalId: string,
+  actor: string,
+): Promise<WorkOrder> {
+  if (!(await visitsReady(sql))) throw new Error("Visit tracking is not available yet.");
+  const proposal = (
+    await sql<{ id: string; property_id: string; status: string }>`
+      select id, property_id, status from proposals where id = ${proposalId} and company_id = ${companyId} limit 1
+    `
+  )[0];
+  if (!proposal) throw new Error("Proposal not found");
+  if (proposal.status !== "accepted" && proposal.status !== "completed") {
+    throw new Error("Open a work order after the estimate is accepted.");
+  }
+  const series = await loadVisitSeries(sql, companyId, proposalId);
+  if (!series.visits.length) throw new Error("Create the first work order first.");
+  const total = series.visitCount;
+  if (!total || total <= 1) {
+    throw new Error("This job has one visit. Set the contract's number of visits to add another visit.");
+  }
+  const next = Math.max(...series.visits.map((v) => v.visit_index)) + 1;
+  if (next > total) throw new Error(`All ${total} visits already have a work order.`);
+
+  const seq = await sql<{ n: number }>`
+    update companies set work_order_seq = work_order_seq + 1
+    where id = ${companyId}
+    returning work_order_seq as n
+  `;
+  const number = Number(seq[0]?.n ?? 0);
+  if (!number) throw new Error("Shop not found");
+  const id = crypto.randomUUID();
+  const inserted = await sql<WorkOrder>`
+    insert into work_orders (id, company_id, property_id, proposal_id, number, status, visit_index)
+    values (${id}, ${companyId}, ${proposal.property_id}, ${proposalId}, ${number}, ${"scheduled"}, ${next})
+    on conflict do nothing
+    returning *
+  `;
+  if (!inserted[0]) throw new Error("That visit's work order was just created. Reload.");
+  await sql`
+    insert into work_order_items (
+      id, work_order_id, source_item_id, sort_order, name, description, qty, unit, unit_price,
+      manufacturer, product_name, sku, color, location_note, warranty_years, warranty_terms
+    )
+    select
+      md5(${id} || ':' || pi.id), ${id}, pi.id, pi.sort_order, pi.name, pi.description, pi.qty, pi.unit,
+      pi.unit_price, pi.manufacturer, pi.product_name, pi.sku, pi.color, pi.location_note,
+      pi.warranty_years, pi.warranty_terms
+    from proposal_items pi
+    where pi.proposal_id = ${proposalId} and pi.included = true
+    order by pi.sort_order
+  `;
+  const wo = hydrate(inserted[0]);
+  await logEvent(sql, wo, actor, "created", null, "scheduled", `Visit ${next} of ${total}`);
+  // A new visit means the contract is not finished.
+  await sql`
+    update proposals set status = ${"accepted"}
+    where id = ${proposalId} and company_id = ${companyId} and status = ${"completed"}
+  `;
+  return wo;
 }
