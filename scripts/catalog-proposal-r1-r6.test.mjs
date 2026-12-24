@@ -474,7 +474,8 @@ test("R1.3: migration 0067 adds a nullable work_category with no default and no 
   const statements = sqlText.split("\n").filter((l) => l.trim() && !l.trim().startsWith("--")).join("\n").trim();
   assert.equal(statements, "alter table price_book add column if not exists work_category text;");
   const names = (await readdirAsync(join(repoRoot, "migrations"))).filter((f) => f.endsWith(".sql")).sort();
-  assert.equal(names.at(-1), MIGRATION_0067, "0067 is the next free number");
+  assert.ok(names.includes(MIGRATION_0067), "0067 is present");
+  assert.equal(names.filter((n) => n.startsWith("0067_")).length, 1, "0067 is the only migration with that number");
 
   const { sql, pg } = await freshDb({ skip0067: true });
   await seedCatalog(sql);
