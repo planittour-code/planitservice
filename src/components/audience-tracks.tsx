@@ -48,7 +48,7 @@ const CHOICES = [
       },
       {
         name: "Request Estimates",
-        detail: `Pro ($${dollars(PRO_MONTHLY)} / month) asks shops that already service this street when you want new numbers.`,
+        detail: "Free for homeowners — ask shops that already service this street when you want new numbers.",
       },
     ],
     price: `From $${dollars(PROPERTY_MONTHLY)} / month per property`,
@@ -188,7 +188,7 @@ const COMMERCIAL_CHOICE = {
       detail: `Pro ($${dollars(PRO_MONTHLY)} / month) asks shops that already service this street when you want new numbers.`,
     },
   ],
-  price: `From $${dollars(PROPERTY_MONTHLY)} / month per property`,
+  price: `Pro · ${dollars(PRO_MONTHLY)} / month per property`,
   to: "/homeowner" as const,
   search: { type: "commercial" as const },
   cta: "Start a Commercial Property Record",

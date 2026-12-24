@@ -37,8 +37,8 @@ export function UpgradeToPro({
     return (
       <div className="space-y-3">
         <p className="text-sm text-muted-foreground">
-          Standard keeps this Property Record. Pro adds Request Estimates from shops that service
-          this address. Photos, jobs, known shops, and maintenance stay on the account.
+          Commercial properties use a Pro account — built for sites with multiple buildings or HOAs.
+          Photos, jobs, known shops, and maintenance stay on the account.
         </p>
         <p className="text-sm font-medium">
           Upgrade fee is ${fee.amount} extra a {fee.period}{" "}

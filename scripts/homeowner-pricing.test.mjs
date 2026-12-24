@@ -89,19 +89,27 @@ test("Pro upgrade fee follows the billing cadence", () => {
   assert.deepEqual(proUpgradeFee("annual"), { amount: "20", period: "year", from: "25", to: "45" });
 });
 
-test("the Pro upsell on /homeowner, the upgrade card and /home/add all switch with the cadence", () => {
+test("homeowner landing removes street address / keep this file, separates steps, makes Request Estimates free for homeowners, and sets Commercial to Pro", () => {
   const homeowner = read("src/routes/homeowner.tsx");
   const upgrade = read("src/components/upgrade-to-pro.tsx");
   const add = read("src/routes/home/add.tsx");
-  // /homeowner: upsell reads the selected cadence, never a hardcoded monthly figure
-  assert.match(homeowner, /const upgradeFee = proUpgradeFee\(cadence\);/);
-  assert.match(homeowner, /extra a \{upgradeFee\.period\}/);
-  assert.match(homeowner, /\$\{upgradeFee\.from\} Standard becomes \$\{upgradeFee\.to\} Pro/);
-  assert.match(homeowner, /Accept \+\$\{upgradeFee\.amount\}\/\{upgradeFee\.period\}/);
-  assert.doesNotMatch(homeowner, /PRO_UPGRADE_MONTHLY|extra a month|\/month\s*$/m);
+  const server = read("src/lib/housefile/server.ts");
+  // /homeowner: no Keep this file or street address on the landing signup page
+  assert.doesNotMatch(homeowner, /Keep this file/);
+  assert.doesNotMatch(homeowner, /start-street/);
+  // /homeowner: explicit validation prevents silent submit freeze
+  assert.match(homeowner, /noValidate/);
+  assert.match(homeowner, /role="alert"/);
+  // /homeowner: Commercial properties use Pro
+  assert.match(homeowner, /effectiveTier: "standard" \| "pro" = commercial \? "pro" : tier/);
+  assert.match(homeowner, /free for homeowners/i);
+  // server createRfp: only commercial properties require Pro/Portfolio
+  assert.match(server, /const isCommercial = property\?\.property_type === "commercial";/);
+  assert.match(server, /if \(isCommercial && !isPro && !asOffice\)/);
   // upgrade card for an existing property: cadence comes from the plan
   assert.match(upgrade, /const fee = proUpgradeFee\(cadence\);/);
   assert.doesNotMatch(upgrade, /a month|PRO_UPGRADE_MONTHLY|PRO_UPGRADE_ANNUAL/);
-  // add flow: price and labels already follow cadence
+  // add flow: price and labels follow cadence and commercial forces Pro
   assert.match(add, /cadence === "annual" \? "this year" : "per month"/);
+  assert.match(add, /effectiveTier: "standard" \| "pro" = isCommercial \? "pro" : tier/);
 });
