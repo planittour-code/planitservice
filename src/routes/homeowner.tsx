@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { z } from "zod";
 import { TermsAgree } from "@/components/legal-doc";
 import { PaidLanding } from "@/components/paid-landing";
@@ -58,6 +58,8 @@ function StartHouseRecord() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Counts skipped-name submits so each one restarts the Name field blink.
+  const [nameBlink, setNameBlink] = useState(0);
 
   const commercialQuery = commercial
     ? `&type=commercial${organizationName.trim() ? `&org=${encodeURIComponent(organizationName.trim())}` : ""}`
@@ -75,6 +77,22 @@ function StartHouseRecord() {
     }
     setError(null);
   }
+
+  function blinkNameField() {
+    setNameBlink((n) => n + 1);
+  }
+
+  // After a skipped-name submit renders, restart the blink and put the cursor in Name.
+  useEffect(() => {
+    if (!nameBlink) return;
+    const el = document.getElementById("start-name");
+    if (!el) return;
+    el.classList.remove("signup-name-blink");
+    void el.offsetWidth;
+    el.classList.add("signup-name-blink");
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.focus({ preventScroll: true });
+  }, [nameBlink]);
 
   function focusField(id: string) {
     const el = document.getElementById(id);
@@ -102,6 +120,11 @@ function StartHouseRecord() {
       focusField("start-password");
       return;
     }
+    if (!name.trim()) {
+      setError("Please enter your name.");
+      blinkNameField();
+      return;
+    }
     const termsBox = document.getElementById("home-agree-terms") as HTMLInputElement | null;
     if (termsBox && !termsBox.checked) {
       setError("Please check the Terms of Service and Privacy Policy box to continue.");
@@ -115,7 +138,7 @@ function StartHouseRecord() {
       const res = await authClient.signUp.email({
         email: trimmedEmail,
         password,
-        name: name.trim() || trimmedEmail.split("@")[0],
+        name: name.trim(),
       });
       if (res.error) throw new Error(res.error.message || "Could not create the account");
       clearSignedOutFlag();
@@ -345,10 +368,19 @@ function StartHouseRecord() {
                       <Input
                         id="start-name"
                         value={name}
-                        onChange={(e) => setName(e.target.value)}
+                        onChange={(e) => {
+                          setName(e.target.value);
+                          if (nameBlink) setNameBlink(0);
+                          if (error) setError(null);
+                        }}
                         placeholder={commercial ? "Facilities manager" : "Your full name"}
                         autoComplete="name"
-                        className="min-h-11 border border-border bg-card text-foreground shadow-xs"
+                        aria-invalid={nameBlink > 0 ? true : undefined}
+                        data-blink={nameBlink > 0 ? "true" : undefined}
+                        className={cn(
+                          "min-h-11 border border-border bg-card text-foreground shadow-xs",
+                          nameBlink > 0 && "signup-name-blink",
+                        )}
                       />
                     </div>
                     <div className="space-y-1">

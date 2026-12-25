@@ -163,3 +163,29 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Homeowner signup: blink the Name field when Create account is clicked without a name. */
+@keyframes signup-name-blink {
+  0%,
+  100% {
+    background-color: var(--color-card);
+    border-color: var(--color-border, #d6d3d1);
+    box-shadow: 0 0 0 0 transparent;
+  }
+  50% {
+    background-color: #fde68a;
+    border-color: #b45309;
+    box-shadow: 0 0 0 4px rgb(217 119 6 / 0.55);
+  }
+}
+
+.signup-name-blink {
+  animation: signup-name-blink 0.5s ease-in-out 4;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .signup-name-blink {
+    animation-duration: 0.5s !important;
+    animation-iteration-count: 4 !important;
+  }
+}
