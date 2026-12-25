@@ -109,6 +109,11 @@ function StartHouseRecord() {
       return;
     }
 
+    if (!name.trim()) {
+      setError("Please enter your name.");
+      blinkNameField();
+      return;
+    }
     const trimmedEmail = email.trim();
     if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
       setError("Please enter your email address below to create your account.");
@@ -118,11 +123,6 @@ function StartHouseRecord() {
     if (password.length < 8) {
       setError("Please enter a password of at least 8 characters.");
       focusField("start-password");
-      return;
-    }
-    if (!name.trim()) {
-      setError("Please enter your name.");
-      blinkNameField();
       return;
     }
     const termsBox = document.getElementById("home-agree-terms") as HTMLInputElement | null;

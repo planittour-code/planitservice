@@ -13,8 +13,8 @@ test("homeowner signup blinks and focuses the Name field when the name is skippe
   const passwordCheck = src.indexOf("focusField(\"start-password\")");
   const nameCheck = src.indexOf("if (!name.trim())");
   const termsCheck = src.indexOf("home-agree-terms\") as HTMLInputElement");
-  assert.ok(emailCheck > 0 && passwordCheck > emailCheck, "email and password checks stay first");
-  assert.ok(nameCheck > passwordCheck, "skipped name is checked after email and password");
+  assert.ok(nameCheck > 0 && emailCheck > nameCheck, "skipped name is checked before email");
+  assert.ok(passwordCheck > emailCheck, "password is checked after email");
   assert.ok(termsCheck > nameCheck, "skipped name is checked before the terms box");
   assert.match(src, /if \(!name\.trim\(\)\) \{\s*setError\("Please enter your name\."\);\s*blinkNameField\(\);/);
   assert.match(src, /el\.focus\(\{ preventScroll: true \}\)/);
