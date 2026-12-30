@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { createFileRoute, Link, Navigate, Outlet, useRouterState } from "@tanstack/react-router";
+import { createFileRoute, Link, Outlet, useRouterState } from "@tanstack/react-router";
+import { useEffect } from "react";
 import { HeaderSearch } from "@/components/header-search";
 import { AppNavLink, SignedInHeader } from "@/components/site-chrome";
 import { Button } from "@/components/ui/button";
@@ -10,6 +11,24 @@ import { getDashboard } from "@/lib/housefile/server";
 import { useAudience } from "@/lib/housefile/use-audience";
 
 export const Route = createFileRoute("/app")({ component: AppLayout });
+
+
+/**
+ * Leave /app with a full navigation. The router <Navigate> component re-ran its
+ * navigation on every render here and froze the tab on a blank page.
+ */
+function LeaveApp({ href }: { href: string }) {
+  useEffect(() => {
+    window.location.replace(href);
+  }, [href]);
+  return (
+    <div className="min-h-screen bg-background">
+      <div className="mx-auto w-full max-w-5xl px-3 py-3">
+        <div className="h-10 w-40 animate-pulse rounded-md bg-muted" />
+      </div>
+    </div>
+  );
+}
 
 function AppLayout() {
   const { user, isPending } = useCurrentUserState();
@@ -46,33 +65,31 @@ function AppLayout() {
     const invite = inviteTokenFromLocation(location);
     if (invite) {
       return (
-        <Navigate
-          to="/login"
-          search={{ next: "/app/new", role: "contractor", invite }}
+        <LeaveApp
+          href={`/login?next=${encodeURIComponent("/app/new")}&role=contractor&invite=${encodeURIComponent(invite)}`}
         />
       );
     }
     const proposal = pathname.match(/^\/app\/proposals\/([^/]+)$/);
     if (proposal) {
       return (
-        <Navigate
-          to="/login"
-          search={{ next: pathname, role: "contractor" }}
+        <LeaveApp
+          href={`/login?next=${encodeURIComponent(pathname)}&role=contractor`}
         />
       );
     }
-    return <Navigate to="/shop" />;
+    return <LeaveApp href="/shop" />;
   }
 
   if (!audience.hats.contractor) {
-    if (audience.hats.manager) return <Navigate to="/manage" />;
-    if (audience.hats.homeowner) return <Navigate to="/home" />;
-    return <Navigate to="/shop/open" />;
+    if (audience.hats.manager) return <LeaveApp href="/manage" />;
+    if (audience.hats.homeowner) return <LeaveApp href="/home" />;
+    return <LeaveApp href="/shop/open" />;
   }
 
   if (dash.data?.role === "owner" && !dash.data.company.onboarded_at && !onboardPath) {
     if (!inviteTokenFromLocation(location)) {
-      return <Navigate to="/app/onboard" />;
+      return <LeaveApp href="/app/onboard" />;
     }
   }
 

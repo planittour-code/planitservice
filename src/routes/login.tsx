@@ -166,11 +166,17 @@ function Login() {
     if (homeowner || isHouseDestination(next)) {
       return <Navigate to="/home" />;
     }
-    if (contractor || isShopDestination(next)) {
+    if (contractor || (isShopDestination(next) && Boolean(search.next))) {
       return <Navigate to="/app" />;
     }
     if (audiencePending) {
-      return <Navigate to="/app" />;
+      return (
+        <main className="min-h-screen bg-background">
+          <div className="mx-auto max-w-5xl px-5 py-8">
+            <div className="h-10 w-40 animate-pulse rounded-md bg-muted" />
+          </div>
+        </main>
+      );
     }
     if (audience.hats.contractor) {
       return <Navigate to="/app" />;
@@ -240,7 +246,7 @@ function Login() {
           </h1>
           <p className="max-w-md text-muted-foreground">
             {homeowner
-              ? "Jobs, warranties, known shops, and maintenance at the address. Pro is Request Estimates from shops that service this street."
+              ? "Jobs, warranties, known shops, and maintenance at the address. Requesting estimates is free for homeowners."
               : manager
                 ? "Records, a maintenance calendar, and Request Estimates when a house needs bids. Add a house from the portfolio."
                 : invitedSales
