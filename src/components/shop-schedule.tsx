@@ -68,12 +68,26 @@ export function ShopScheduleBoard({ items }: { items: ShopScheduleItem[] }) {
       <div>
         <h2 className="font-display text-xl font-medium">Sold week calendar</h2>
         <p className="text-sm text-muted-foreground">
-          Accepted work lands on Sunday of the week it sold. A visit booked from the shop page or
-          the phone lands on the day it was scheduled.
+          Accepted work lands on its scheduled date, or on today if no date is set. A visit booked
+          from the shop page or the phone lands on the day it was scheduled.
         </p>
       </div>
+      <CalendarPane
+        cursor={cursor}
+        onPrev={() => setCursor((d) => startOfMonth(addMonths(d, -1)))}
+        onNext={() => setCursor((d) => startOfMonth(addMonths(d, 1)))}
+        onToday={() => {
+          const now = startOfMonth(new Date());
+          setCursor(now);
+          setPickedDay(format(new Date(), "yyyy-MM-dd"));
+        }}
+        days={monthDays}
+        byDay={byDay}
+        pickedDay={pickedDay}
+        onPickDay={(iso) => setPickedDay((cur) => (cur === iso ? null : iso))}
+      />
       {items.length === 0 ? (
-        <p className="rounded-xl bg-card px-4 py-8 text-center text-sm text-muted-foreground shadow-[var(--shadow-border)]">
+        <p className="rounded-xl bg-card px-4 py-6 text-center text-sm text-muted-foreground shadow-[var(--shadow-border)]">
           Sold jobs and booked visits appear here.
         </p>
       ) : (

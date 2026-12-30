@@ -116,7 +116,9 @@ export function PublicHeader({
           )}
           {lane === "contractor" && (
             <>
-              <HeaderLink to="/shop">Look up a house</HeaderLink>
+              <HeaderLink to="/shop" hideOnMobile>
+                Look up a house
+              </HeaderLink>
               {user ? null : (
                 <HeaderLink to="/shop/open" search={{ intent: "up" }}>
                   Open a Shop
@@ -125,7 +127,9 @@ export function PublicHeader({
               <HeaderLink to="/shop" hash="pricing" hideOnMobile>
                 Pricing
               </HeaderLink>
-              <HeaderLink to="/homeowner">For homeowners</HeaderLink>
+              <HeaderLink to="/homeowner" hideOnMobile>
+                For homeowners
+              </HeaderLink>
               <HeaderLink to="/manage" hideOnMobile>
                 For managers
               </HeaderLink>
@@ -213,7 +217,7 @@ export function PageFooter({ shop = false }: { shop?: boolean }) {
             {shop
               ? "Know the house before you start talking."
               : "You start the record. You keep it."}{" "}
-            <span className="text-muted-foreground/80">© {new Date().getFullYear()} PlanitService</span>
+            <span className="whitespace-nowrap text-muted-foreground/80">© {new Date().getFullYear()} PlanitService</span>
           </span>
         </span>
         <nav className="flex flex-wrap gap-x-4 gap-y-1">

@@ -149,7 +149,7 @@ export function AddressLookup({ onTease }: { onTease?: (tease: AddressTease) => 
         <Button
           type="submit"
           size="sm"
-          className="h-14 shrink-0 px-8 text-base"
+          className="h-14 shrink-0 px-8 text-base disabled:opacity-100 disabled:bg-primary disabled:text-primary-foreground"
           disabled={lookup.isPending || query.trim().length < 3}
         >
           {lookup.isPending ? "Looking up…" : "Look up"}

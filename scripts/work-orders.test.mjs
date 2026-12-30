@@ -100,7 +100,7 @@ test("4.1 manual create: idempotent, one per proposal, line-item snapshot", asyn
   assert.equal(first.created, true);
   assert.equal(first.workOrder.status, "scheduled");
   assert.equal(first.workOrder.number, 1);
-  assert.equal(first.workOrder.assignee_email, null);
+  assert.equal(first.workOrder.assignee_email, `office@${shop.id}.example`);
   assert.equal(first.workOrder.show_prices, true); // 4.3b: new WO shows prices by default
   // Duplicate create returns the existing WO.
   const again = await ensureWorkOrder(sql, proposalId, "test");
@@ -374,7 +374,7 @@ test("cross-tenant: shop B cannot read, mutate, or email from shop A's WO at the
   assert.doesNotMatch(m.sent[0].text, /alpha/);
   const fresh = await loadWorkOrderForCompany(sql, a.id, woA.id);
   assert.equal(fresh.workOrder.status, "scheduled");
-  assert.equal(fresh.workOrder.assignee_email, null);
+  assert.equal(fresh.workOrder.assignee_email, `office@${a.id}.example`);
   assert.equal(fresh.workOrder.start_date, "2026-11-01");
   assert.equal(fresh.events.length, 1);
   assert.equal((await sql`select status from proposals where id = ${soldA.proposalId}`)[0].status, "accepted");
