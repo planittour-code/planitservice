@@ -585,7 +585,7 @@ function ServiceLogos({
 function seatAssignedCopy(assigned: number, paid: number) {
   const seatWord = paid === 1 ? "seat" : "seats";
   const open = Math.max(0, paid - assigned);
-  if (paid === 0) return "0 of 0 seats assigned. Buy a sales seat to invite someone.";
+  if (paid === 0) return "No sales seats yet. Buy a sales seat to invite someone.";
   if (open === 0) return `${assigned} of ${paid} ${seatWord} assigned. None open.`;
   return `${assigned} of ${paid} ${seatWord} assigned. ${open} open.`;
 }

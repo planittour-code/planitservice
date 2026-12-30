@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { Camera, ChevronDown, ChevronRight, Download, Search, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -563,13 +563,7 @@ function PriceBookPage() {
         </section>
       )}
 
-      <p className="text-sm text-muted-foreground">
-        Dealer login (ABC, Beacon, SW) writes into this same list. Not wired yet.{" "}
-        <Link to="/app/settings" className="underline">
-          Team
-        </Link>{" "}
-        is under shop settings.
-      </p>
+
     </div>
   );
 }

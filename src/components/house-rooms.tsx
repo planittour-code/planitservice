@@ -157,9 +157,10 @@ export function HouseRoomsEditor({
       <div>
         <h4 className="font-display text-base font-bold tracking-tight">Rooms</h4>
         <p className="text-sm text-muted-foreground">
-          Rooms (Value changes below) needs Hard save so a typed count cannot drop a room card by
-          accident. Basement, attic, foyer, and mud room are quantity blanks like closets. Finished,
-          unfinished, stairs, and basement doors sit with basement. Addition is a checkbox.
+          Enter the number of rooms, then tap Save rooms. The room cards below stay as they are until
+          you save, so a typed count cannot remove a room by accident. Basement, attic, foyer, and mud
+          room are counts, like closets. Finished, unfinished, stairs, and basement doors sit with
+          basement. Addition is a checkbox.
         </p>
       </div>
 
@@ -215,13 +216,13 @@ export function HouseRoomsEditor({
                   disabled={disabled || !roomsDirty}
                   onClick={() => applyRoomCount()}
                 >
-                  Hard save
+                  Save rooms
                 </Button>
               ) : null}
             </div>
             {field.key === "room_count" && roomsDirty ? (
               <p className="text-xs text-muted-foreground">
-                Cards below stay until Hard save. A lower number can drop a room.
+                The cards below stay until you tap Save rooms. A lower number can remove a room.
               </p>
             ) : null}
           </div>
@@ -341,7 +342,7 @@ export function HouseRoomsEditor({
         </ul>
       ) : (
         <p className="text-sm text-muted-foreground">
-          Hard save a room count, or put a number on foyer, mud room, basement, or attic, to add
+          Save a room count, or put a number on foyer, mud room, basement, or attic, to add
           flooring cards.
         </p>
       )}

@@ -78,7 +78,7 @@ function ShopHome() {
             <h1 className="font-display text-2xl font-medium tracking-tight md:text-3xl">{company.name}</h1>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {role === "owner" ? (
+            {role === "owner" && (salesSeats ?? 0) > 0 ? (
               <Button asChild variant="outline">
                 <Link to="/app/settings">
                   {salesAssigned ?? 0} of {salesSeats ?? 0}{" "}
