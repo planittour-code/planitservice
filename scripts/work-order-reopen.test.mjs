@@ -285,7 +285,7 @@ test("visits: series of 3 separate WOs, own worker/dates/JobNimbus; completing a
   await sql`update work_orders set jobnimbus_work_order_id = 'jn_v2' where id = ${v2.id}`;
   const all = await listVisitWorkOrders(sql, shop.id, proposalId);
   assert.deepEqual(all.map((w) => [w.visit_index, w.assignee_email, w.start_date, w.status]), [
-    [1, null, "2026-12-01", "complete"],
+    [1, `office@${shop.id}.example`, "2026-12-01", "complete"],
     [2, "two@crew.example", "2027-04-10", "scheduled"],
     [3, "three@crew.example", "2027-08-10", "scheduled"],
   ]);

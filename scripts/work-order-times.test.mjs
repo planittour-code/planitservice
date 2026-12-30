@@ -129,7 +129,7 @@ test("actual time can be corrected while completing and after the work order is 
   assert.equal(corrected.status, "complete");
   assert.equal(corrected.start_time, "09:05");
   assert.equal(corrected.end_time, "11:00");
-  assert.equal(corrected.assignee_email, null);
+  assert.equal(corrected.assignee_email, `office@${shop.id}.example`);
 });
 
 test("cancelled work orders stay locked, and completing does not require an actual time", async () => {
