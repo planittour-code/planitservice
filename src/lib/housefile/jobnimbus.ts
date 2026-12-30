@@ -9,7 +9,7 @@
  * Keep this module free of "@/..." imports so tests can load it with plain Node.
  */
 import type { Sql } from "../db";
-import { workOrderNumberLabel, type WorkOrderItem } from "./work-orders";
+import { oneHourAfter, workOrderNumberLabel, type WorkOrderItem } from "./work-orders";
 
 /**
  * The single PlanitService company record that covers both Gutters Plus
@@ -98,6 +98,9 @@ export type JobNimbusWorkOrderSource = {
   assignee_email: string | null;
   start_date: string | Date | null;
   end_date: string | Date | null;
+  /** Local wall-clock "HH:MM". */
+  start_time?: string | null;
+  end_time?: string | null;
   notes: string | null;
   show_prices: boolean;
 };
@@ -149,6 +152,39 @@ export function easternMidnightUnix(iso: string): number {
   const utc = new Date(probe.toLocaleString("en-US", { timeZone: "UTC" }));
   const offsetMs = ny.getTime() - utc.getTime();
   return Math.round((utcMidnight - offsetMs) / 1000);
+}
+
+
+function clockTime(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(value).trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h > 23 || min > 59) return null;
+  return String(h).padStart(2, "0") + ":" + m[2];
+}
+
+function nextDay(iso: string): string {
+  const d = new Date(iso.slice(0, 10) + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
+/** "YYYY-MM-DD" + "HH:MM" -> Unix seconds for that wall-clock time in America/New_York. */
+export function easternDateTimeUnix(iso: string, hhmm: string): number {
+  const [y, m, d] = iso.slice(0, 10).split("-").map(Number) as [number, number, number];
+  const [hh, mm] = hhmm.split(":").map(Number) as [number, number];
+  const wanted = Date.UTC(y, m - 1, d, hh, mm, 0);
+  const offsetAt = (utcMs: number) => {
+    const probe = new Date(utcMs);
+    const ny = new Date(probe.toLocaleString("en-US", { timeZone: "America/New_York" }));
+    const utc = new Date(probe.toLocaleString("en-US", { timeZone: "UTC" }));
+    return ny.getTime() - utc.getTime();
+  };
+  let utc = wanted - offsetAt(wanted);
+  utc = wanted - offsetAt(utc);
+  return Math.round(utc / 1000);
 }
 
 export function buildJobNimbusContactPayload(p: JobNimbusProperty): Record<string, unknown> {
@@ -250,6 +286,8 @@ export function buildJobNimbusWorkOrderPayload(input: {
   type: JobNimbusWorkOrderType;
   /** Active JobNimbus catalog products. When given, line items are tied to catalog products. */
   products?: readonly JobNimbusProduct[];
+  /** JobNimbus user id for the assigned worker. Omitted when unmatched. */
+  ownerId?: string | null;
 }): Record<string, unknown> {
   const info = JOBNIMBUS_TYPE_INFO[input.type];
   const wo = input.workOrder;
@@ -273,19 +311,34 @@ export function buildJobNimbusWorkOrderPayload(input: {
   };
   const start = isoDateDay(wo.start_date);
   const end = isoDateDay(wo.end_date);
+  const startTime = clockTime(wo.start_time);
+  const endTime = clockTime(wo.end_time);
   // JobNimbus POST /api1/v2/workorders rejects "all_day_start_date" strings
   // (400 "Invalid all_day_start_date"). Schedule with numeric Unix timestamps
-  // date_start / date_end and all_day: false, like the v2 docs (Example 1) and
-  // live work orders; never send all_day_start_date / all_day_end_date.
+  // date_start / date_end; never send all_day_start_date / all_day_end_date.
+  // A same-day job with no time used to be midnight to midnight, all_day false,
+  // which is a zero-length event and did not show on the calendar.
   if (start || end) {
-    payload.all_day = false;
-    if (start) payload.date_start = easternMidnightUnix(start);
-    if (end) {
-      payload.date_end = easternMidnightUnix(end);
-    } else if (start) {
-      payload.date_end = 0;
+    const day = start ?? end!;
+    if (startTime) {
+      payload.all_day = false;
+      payload.date_start = easternDateTimeUnix(day, startTime);
+      if (endTime) {
+        payload.date_end = easternDateTimeUnix(end ?? day, endTime);
+      } else {
+        const plus = oneHourAfter(day, startTime);
+        payload.date_end = easternDateTimeUnix(plus.date, plus.time);
+      }
+    } else {
+      // No start time: an all-day event on the start date (through the end date).
+      // End is the following midnight so the span covers the day.
+      payload.all_day = true;
+      payload.date_start = easternMidnightUnix(day);
+      const last = end && end >= day ? end : day;
+      payload.date_end = easternMidnightUnix(nextDay(last));
     }
   }
+  if (input.ownerId) payload.owners = [{ id: input.ownerId }];
   return payload;
 }
 
@@ -651,6 +704,8 @@ export type JobNimbusSyncResult = {
   /** True when the WO was already in JobNimbus; nothing new was created. */
   alreadySynced: boolean;
   jobNimbus: JobNimbusSyncState;
+  /** Set when a worker email was present but was not saved as a JobNimbus assignee. */
+  assigneeNote?: string | null;
 };
 
 export type JobNimbusSyncOptions = {
@@ -666,6 +721,26 @@ export type JobNimbusSyncOptions = {
  *    links it instead of creating another.
  * The WO row is locked (FOR UPDATE) for the duration so two clicks can't race.
  */
+
+type JobNimbusUser = { id?: string; email?: string | null; is_active?: boolean | null };
+
+/** Match a PlanitService worker email to an active JobNimbus user. Null when there is no match. */
+export async function findJobNimbusUserIdByEmail(
+  fetchImpl: FetchLike,
+  apiKey: string,
+  email: string | null | undefined,
+): Promise<string | null> {
+  const wanted = (email ?? "").trim().toLowerCase();
+  if (!wanted) return null;
+  const data = await jnRequest(fetchImpl, apiKey, "GET", "/account/users");
+  const users = data && typeof data === "object" && Array.isArray((data as { users?: unknown }).users)
+    ? ((data as { users: JobNimbusUser[] }).users)
+    : [];
+  const matches = users.filter((u) => (u.email ?? "").trim().toLowerCase() === wanted && u.id);
+  const active = matches.find((u) => u.is_active !== false) ?? matches[0];
+  return active?.id ? String(active.id) : null;
+}
+
 export async function syncWorkOrderToJobNimbus(
   sql: Sql,
   companyId: string,
@@ -685,7 +760,7 @@ export async function syncWorkOrderToJobNimbus(
   if (!pre.ready) throw new Error(JOBNIMBUS_NOT_READY);
 
   const rows = await sql<JobNimbusWorkOrderSource & { company_id: string; proposal_id: string; property_id: string }>`
-    select id, company_id, proposal_id, property_id, number, assignee_email, start_date, end_date, notes, show_prices
+    select id, company_id, proposal_id, property_id, number, assignee_email, start_date, end_date, start_time, end_time, notes, show_prices
     from work_orders where id = ${workOrderId} and company_id = ${companyId} limit 1
   `;
   const wo = rows[0];
@@ -721,6 +796,8 @@ export async function syncWorkOrderToJobNimbus(
     assignee_email: wo.assignee_email,
     start_date: isoDateDay(wo.start_date),
     end_date: isoDateDay(wo.end_date),
+    start_time: wo.start_time ?? null,
+    end_time: wo.end_time ?? null,
     notes: wo.notes,
     show_prices: wo.show_prices !== false,
   };
@@ -735,6 +812,8 @@ export async function syncWorkOrderToJobNimbus(
   let number: string | null;
   let contactId: string | null = null;
   let alreadySynced = false;
+  let assigneeNote: string | null = null;
+  const workerEmail = (wo.assignee_email ?? "").trim();
   if (existing) {
     jnid = existing.jnid;
     number = existing.number;
@@ -744,6 +823,15 @@ export async function syncWorkOrderToJobNimbus(
     if (!contactId) contactId = await createContact(fetchImpl, apiKey, property);
     // JobNimbus rejects line items that are not tied to a catalog product.
     const products = await listJobNimbusProducts(apiKey, opts.fetchImpl);
+    let ownerId: string | null = null;
+    if (workerEmail) {
+      try {
+        ownerId = await findJobNimbusUserIdByEmail(fetchImpl, apiKey, workerEmail);
+        if (!ownerId) assigneeNote = `Assignee ${workerEmail} was not matched to a JobNimbus user. The work order was sent without an assignee.`;
+      } catch {
+        assigneeNote = `Could not look up the JobNimbus user for ${workerEmail}. The work order was sent without an assignee.`;
+      }
+    }
     const payload = buildJobNimbusWorkOrderPayload({
       workOrder: normalized,
       items,
@@ -752,8 +840,37 @@ export async function syncWorkOrderToJobNimbus(
       contactJnid: contactId,
       type,
       products,
+      ownerId,
     });
-    const data = await jnRequest(fetchImpl, apiKey, "POST", "/v2/workorders", payload);
+    let data: unknown;
+    try {
+      data = await jnRequest(fetchImpl, apiKey, "POST", "/v2/workorders", payload);
+    } catch (err) {
+      // A new field must not fail the whole send. Retry without owners, then
+      // without the all-day flag if JobNimbus rejects the schedule.
+      const message = err instanceof Error ? err.message : String(err);
+      if (!/\(400\)|\(422\)/.test(message)) throw err;
+      const retry = { ...payload };
+      let droppedOwner = false;
+      if (retry.owners) {
+        delete retry.owners;
+        droppedOwner = true;
+      }
+      try {
+        data = await jnRequest(fetchImpl, apiKey, "POST", "/v2/workorders", retry);
+        if (droppedOwner && workerEmail) {
+          assigneeNote = `JobNimbus did not accept the assignee ${workerEmail}. The work order was sent without an assignee.`;
+        }
+      } catch (err2) {
+        const message2 = err2 instanceof Error ? err2.message : String(err2);
+        if (!/\(400\)|\(422\)/.test(message2) || retry.all_day !== true) throw err2;
+        retry.all_day = false;
+        data = await jnRequest(fetchImpl, apiKey, "POST", "/v2/workorders", retry);
+        if (droppedOwner && workerEmail && !assigneeNote) {
+          assigneeNote = `JobNimbus did not accept the assignee ${workerEmail}. The work order was sent without an assignee.`;
+        }
+      }
+    }
     const obj = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
     const nested = (obj.workorder ?? obj.data ?? obj.result) as Record<string, unknown> | undefined;
     const created = str(obj.jnid) ?? (nested && typeof nested === "object" ? str(nested.jnid) : null);
@@ -784,5 +901,6 @@ export async function syncWorkOrderToJobNimbus(
     ok: true,
     alreadySynced,
     jobNimbus: saved.state ?? { work_order_id: jnid, number, contact_id: contactId, synced_at: null },
+    assigneeNote,
   };
 }

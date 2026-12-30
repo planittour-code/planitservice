@@ -234,6 +234,7 @@ function JobNimbusSection({
     onSuccess: (r) => {
       const label = r.jobNimbus.number ? `WO #${r.jobNimbus.number}` : "work order";
       toast.success(r.alreadySynced ? `Already in JobNimbus (${label})` : `Sent to JobNimbus (${label})`);
+      if (r.assigneeNote) toast.message(r.assigneeNote);
       onSynced();
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not send to JobNimbus"),

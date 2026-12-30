@@ -94,6 +94,7 @@ function NoteCard({
             placeholder="Write the answer to this note"
             onChange={(e) => setDraft(e.target.value)}
           />
+          <p className="text-xs text-muted-foreground">Saving the answer emails it to the customer.</p>
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"

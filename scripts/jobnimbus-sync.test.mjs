@@ -342,13 +342,14 @@ test("payload: items respect show_prices, dates, notes, and workflow type", asyn
   assert.equal(p1.record_type, 10);
   assert.equal(p1.status, 40);
   assert.equal(p1.type, "workorder");
-  assert.equal(p1.all_day, false);
+  assert.equal(p1.all_day, true);
   assert.equal(p1.all_day_start_date, undefined);
   assert.equal(p1.all_day_end_date, undefined);
   assert.ok(!("all_day_start_date" in p1) && !("all_day_end_date" in p1));
   // Midnight America/New_York (EST, UTC-5) on 12/27/2026 = 05:00 UTC.
   assert.equal(p1.date_start, Date.UTC(2026, 11, 27, 5) / 1000);
-  assert.equal(p1.date_end, Date.UTC(2026, 11, 28, 5) / 1000);
+  // No start time: all-day through the end date, ending at the next midnight.
+  assert.equal(p1.date_end, Date.UTC(2026, 11, 29, 5) / 1000);
   assert.deepEqual(p1.items[0], {
     jnid: "b7ha",
     name: "Gutter Cleaning",
@@ -467,7 +468,7 @@ test("regression: Postgres Date objects for start_date/end_date serialize to val
   assert.equal(created.length, 1);
   const body = created[0].body;
   assert.equal(body.type, "workorder");
-  assert.equal(body.all_day, false);
+  assert.equal(body.all_day, true);
   assert.equal(body.all_day_start_date, undefined);
   assert.equal(body.all_day_end_date, undefined);
   assert.ok(!("all_day_start_date" in body) && !("all_day_end_date" in body));
@@ -490,9 +491,9 @@ test("payload builder accepts Date objects and drops malformed date strings", ()
     workOrder: { id: "w1", number: 1, assignee_email: null, start_date: new Date("2026-12-22T00:00:00.000Z"), end_date: new Date("2026-12-23T00:00:00.000Z"), notes: null, show_prices: true },
   });
   assert.equal(p.type, "workorder");
-  assert.equal(p.all_day, false);
+  assert.equal(p.all_day, true);
   assert.equal(p.date_start, Date.UTC(2026, 11, 22, 5) / 1000);
-  assert.equal(p.date_end, Date.UTC(2026, 11, 23, 5) / 1000);
+  assert.equal(p.date_end, Date.UTC(2026, 11, 24, 5) / 1000);
   assert.equal(p.all_day_start_date, undefined);
   assert.equal(p.all_day_end_date, undefined);
   const bad = jn.buildJobNimbusWorkOrderPayload({
@@ -597,4 +598,97 @@ test("payload builder without products keeps the previous item shape", () => {
   const mapped = jn.mapJobNimbusItems([{ name: "Clean Gutters and Downspouts", description: null, qty: 1, unit_price: 10 }], true);
   assert.equal(mapped[0].jnid, undefined);
   assert.equal(mapped[0].name, "Clean Gutters and Downspouts");
+});
+
+test("send maps the worker email to JobNimbus owners and sends the start time", async () => {
+  const { sql, tx } = await freshDb();
+  await seedCompany(sql, GP, "Gutters Plus");
+  const wo = await seedWorkOrder(sql, GP, {
+    wo: { assignee_email: "albin@guttersplus.com", start_date: "2026-12-31", end_date: "2026-12-31" },
+  });
+  await sql`update work_orders set start_time = ${'10:00'}, end_time = ${'11:00'} where id = ${wo.id}`;
+  const posts = [];
+  const fetchImpl = async (url, init = {}) => {
+    const u = new URL(url);
+    const method = init.method ?? "GET";
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (method === "GET" && u.pathname === "/api1/account/users") {
+      return json({ users: [{ id: "4t4ri", email: "albin@guttersplus.com", is_active: true }] });
+    }
+    if (method === "GET" && u.pathname === "/api1/contacts") return json({ count: 1, results: [{ jnid: "c1", email: "Igor@Example.org" }] });
+    if (method === "GET" && u.pathname === "/api1/v2/products") return json({ count: 0, results: [] });
+    if (method === "GET" && u.pathname === "/api1/v2/workorders") return json({ count: 0, results: [] });
+    if (method === "POST" && u.pathname === "/api1/v2/workorders") {
+      posts.push(body);
+      return json({ jnid: "wo_new", number: "22999" });
+    }
+    throw new Error(`unexpected ${method} ${u.pathname}`);
+  };
+  const result = await tx((t) => jn.syncWorkOrderToJobNimbus(t, GP, wo.id, "test", { apiKey: KEY, fetchImpl }));
+  assert.equal(result.alreadySynced, false);
+  assert.equal(result.assigneeNote ?? null, null);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].owners, [{ id: "4t4ri" }]);
+  assert.equal(posts[0].all_day, false);
+  assert.equal(posts[0].date_start, Date.UTC(2026, 11, 31, 15) / 1000);
+  assert.equal(posts[0].date_end, Date.UTC(2026, 11, 31, 16) / 1000);
+});
+
+test("unmatched worker still sends, and a rejected owners field is retried without it", async () => {
+  const { sql, tx } = await freshDb();
+  await seedCompany(sql, GP, "Gutters Plus");
+  const unmatched = await seedWorkOrder(sql, GP, {
+    wo: { assignee_email: "nobody@example.com", start_date: "2026-12-31", end_date: "2026-12-31" },
+  });
+  const posts = [];
+  const fetchImpl = async (url, init = {}) => {
+    const u = new URL(url);
+    const method = init.method ?? "GET";
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (method === "GET" && u.pathname === "/api1/account/users") {
+      return json({ users: [{ id: "4t4ri", email: "albin@guttersplus.com", is_active: true }] });
+    }
+    if (method === "GET" && u.pathname === "/api1/contacts") return json({ count: 1, results: [{ jnid: "c1" }] });
+    if (method === "GET" && u.pathname === "/api1/v2/products") return json({ count: 0, results: [] });
+    if (method === "GET" && u.pathname === "/api1/v2/workorders") return json({ count: 0, results: [] });
+    if (method === "POST" && u.pathname === "/api1/contacts") return json({ jnid: "c_new" });
+    if (method === "POST" && u.pathname === "/api1/v2/workorders") {
+      posts.push(body);
+      return json({ jnid: "wo_unmatched", number: "22998" });
+    }
+    throw new Error(`unexpected ${method} ${u.pathname}`);
+  };
+  const result = await tx((t) => jn.syncWorkOrderToJobNimbus(t, GP, unmatched.id, "test", { apiKey: KEY, fetchImpl }));
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].owners, undefined);
+  assert.match(result.assigneeNote ?? "", /not matched/);
+
+  const rejected = await seedWorkOrder(sql, GP, {
+    wo: { assignee_email: "albin@guttersplus.com", start_date: "2026-12-31", end_date: "2026-12-31" },
+  });
+  const attempts = [];
+  const rejectOwners = async (url, init = {}) => {
+    const u = new URL(url);
+    const method = init.method ?? "GET";
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (method === "GET" && u.pathname === "/api1/account/users") {
+      return json({ users: [{ id: "4t4ri", email: "albin@guttersplus.com", is_active: true }] });
+    }
+    if (method === "GET" && u.pathname === "/api1/contacts") return json({ count: 1, results: [{ jnid: "c1" }] });
+    if (method === "GET" && u.pathname === "/api1/v2/products") return json({ count: 0, results: [] });
+    if (method === "GET" && u.pathname === "/api1/v2/workorders") return json({ count: 0, results: [] });
+    if (method === "POST" && u.pathname === "/api1/contacts") return json({ jnid: "c_new" });
+    if (method === "POST" && u.pathname === "/api1/v2/workorders") {
+      attempts.push(body);
+      if (body.owners) return new Response("owners invalid", { status: 400 });
+      return json({ jnid: "wo_retry", number: "22997" });
+    }
+    throw new Error(`unexpected ${method} ${u.pathname}`);
+  };
+  const retried = await tx((t) => jn.syncWorkOrderToJobNimbus(t, GP, rejected.id, "test", { apiKey: KEY, fetchImpl: rejectOwners }));
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(attempts[0].owners, [{ id: "4t4ri" }]);
+  assert.equal(attempts[1].owners, undefined);
+  assert.match(retried.assigneeNote ?? "", /did not accept the assignee/);
+  assert.equal(retried.jobNimbus.number, "22997");
 });
