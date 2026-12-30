@@ -80,14 +80,10 @@ export async function acceptProposalVerbalForShop(
 
   let already = current.status === "accepted";
   if (!already) {
-    const openNotes = await sql<{ id: string }>`
-      select id from proposal_items
-      where proposal_id = ${current.id} and review_status = ${"change_review"}
-      limit 1
-    `;
-    if (openNotes[0]) {
-      throw new Error("Resolve the open notes before this estimate can be accepted.");
-    }
+    // Open change-request notes do not block a phone confirmation: the shop is
+    // on the call with the client and settles them verbally. They are marked
+    // settled below once the estimate is accepted. (The customer's own online
+    // Accept stays blocked by open notes in acceptProposalPublic.)
     const hold = deps.sundayOfWeek();
     const started = new Date();
     // Guard on status so two quick clicks (or a race with the customer's own
@@ -112,6 +108,15 @@ export async function acceptProposalVerbalForShop(
         update proposal_items
         set review_status = ${"accepted"}
         where proposal_id = ${current.id} and included = true
+      `;
+      // Settle any change-request note left open (for example on a line that is
+      // not included, which the update above does not touch). The note text and
+      // the notes thread are kept; only the review flag changes, the same flag
+      // the shop sets by saving the line ("Change Request Accepted").
+      await sql`
+        update proposal_items
+        set review_status = ${"change_accepted"}
+        where proposal_id = ${current.id} and review_status = ${"change_review"}
       `;
     }
   }

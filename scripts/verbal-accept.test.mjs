@@ -143,7 +143,7 @@ test("verbal accept is idempotent: second call keeps one WO and one audit entry,
   assert.equal(await count(sql, "select count(*) c from proposal_messages where proposal_id = $1", [proposalId]), 1);
 });
 
-test("verbal accept rejects another shop's estimate, pending, completed, and open change notes", async () => {
+test("verbal accept rejects another shop's estimate, pending, and completed", async () => {
   const sql = await freshDb();
   const a = await seedShop(sql, "alpha");
   const b = await seedShop(sql, "bravo");
@@ -164,13 +164,63 @@ test("verbal accept rejects another shop's estimate, pending, completed, and ope
     acceptProposalVerbalForShop(sql, { proposalId: done.proposalId, companyId: a, actor: "a" }, deps().deps),
     /already marked complete/,
   );
-  const notes = await seedProposal(sql, a, "revised");
-  await sql`update proposal_items set review_status = ${"change_review"} where proposal_id = ${notes.proposalId}`;
-  await assert.rejects(
-    acceptProposalVerbalForShop(sql, { proposalId: notes.proposalId, companyId: a, actor: "a" }, deps().deps),
-    /open notes/,
-  );
   assert.equal(await count(sql, "select count(*) c from work_orders", []), 0);
+});
+
+test("verbal accept is not blocked by an open change-request note; the note is settled and kept", async () => {
+  const sql = await freshDb();
+  const shop = await seedShop(sql, "gutters");
+  const { proposalId } = await seedProposal(sql, shop, "sent");
+  // Like Kathy's estimate: the customer left a change request on a line that is not included.
+  const lineId = `${proposalId}_drains`;
+  await sql`
+    insert into proposal_items (id, proposal_id, sort_order, name, qty, unit, unit_price, included, homeowner_note, review_status)
+    values (${lineId}, ${proposalId}, 2, ${"Underground Drains check"}, 1, ${"ls"}, 0, ${false}, ${"I do not have underground drains."}, ${"change_review"})
+  `;
+  await sql`
+    insert into proposal_messages (id, proposal_id, author_role, author_name, body)
+    values (${crypto.randomUUID()}, ${proposalId}, ${"homeowner"}, ${"Pat Client"}, ${"I do not have underground drains."})
+  `;
+
+  const result = await acceptProposalVerbalForShop(
+    sql,
+    { proposalId, companyId: shop, actor: "albin@example.com", note: "Pat — verbal confirmation by phone" },
+    deps().deps,
+  );
+  assert.equal(result.already, false);
+  assert.equal(result.status, "accepted");
+  assert.ok(result.workOrderId, "work order created");
+  assert.equal((await statusOf(sql, proposalId)).status, "accepted");
+
+  const line = (await sql`select homeowner_note, review_status, included from proposal_items where id = ${lineId}`)[0];
+  assert.equal(line.review_status, "change_accepted", "open note settled by the phone confirmation");
+  assert.equal(line.homeowner_note, "I do not have underground drains.", "note text kept");
+  assert.equal(Boolean(line.included), false, "line stays not included");
+  assert.equal(
+    await count(sql, "select count(*) c from proposal_items where proposal_id = $1 and review_status = 'change_review'", [proposalId]),
+    0,
+  );
+  // Customer's own note in the thread is kept, plus the verbal audit entry.
+  assert.equal(
+    await count(sql, "select count(*) c from proposal_messages where proposal_id = $1 and author_role = 'homeowner'", [proposalId]),
+    1,
+  );
+
+  // Repeat call stays idempotent.
+  const again = await acceptProposalVerbalForShop(sql, { proposalId, companyId: shop, actor: "albin@example.com" }, deps().deps);
+  assert.equal(again.already, true);
+  assert.equal(await count(sql, "select count(*) c from work_orders where proposal_id = $1", [proposalId]), 1);
+});
+
+test("customer's own online accept is still blocked by an open change-request note", async () => {
+  const src = await readFile(join(root, "src/lib/housefile/server.ts"), "utf8");
+  const start = src.indexOf("export const acceptProposalPublic");
+  const fn = src.slice(start, src.indexOf("\nexport const ", start + 10));
+  assert.ok(start > 0);
+  assert.ok(fn.includes('review_status = ') && fn.includes('change_review'), "public accept checks for open change-request notes");
+  assert.match(fn, /Resolve the open notes before this estimate can be accepted\./);
+  const verbal = await readFile(join(root, "src/lib/housefile/verbal-accept.ts"), "utf8");
+  assert.doesNotMatch(verbal, /Resolve the open notes/);
 });
 
 test("server wires acceptProposalVerbal with shop ownership and paid-shop check", async () => {
