@@ -40,7 +40,7 @@ function calendarItems(
     source: row.source,
     phone: row.phone,
   }));
-  return [...sold.map((row) => ({ ...row, kind: "sold" as const })), ...booked];
+  return [...sold.map((row) => ({ ...row, kind: row.kind ?? ("sold" as const) })), ...booked];
 }
 
 function ShopHome() {

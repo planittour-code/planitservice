@@ -17,6 +17,7 @@ import {
   setWorkOrderStatus,
   syncWorkOrderStartFromProposal,
   updateWorkOrderFields,
+  updateWorkOrderActualTimes,
   workOrderStatusForProposal,
   type WorkOrderBundle,
   normalizeAssigneeEmail,
@@ -6885,7 +6886,7 @@ async function shopScheduleFor(sql: Sql, companyId: string): Promise<ShopSchedul
       and pr.accepted_at is not null
     order by coalesce(pr.scheduled_on, pr.accepted_at) asc
   `;
-  return rows.map((row) => ({
+  const sold: ShopScheduleItem[] = rows.map((row) => ({
     id: row.id,
     title: row.title,
     address_line: row.address_line,
@@ -6896,6 +6897,83 @@ async function shopScheduleFor(sql: Sql, companyId: string): Promise<ShopSchedul
     accepted_at: row.accepted_at,
     scheduled_on: soldHoldDate(row.accepted_at, row.scheduled_on),
     scheduled_note: row.scheduled_note,
+  }));
+  // Work orders land on the calendar on their own start date (and start time).
+  // A sold estimate that has dated work orders is shown through those work
+  // orders, so it is not listed twice.
+  const workOrders = await workOrderScheduleFor(sql, companyId);
+  const covered = new Set(workOrders.map((w) => w.id));
+  return [...sold.filter((row) => !covered.has(row.id)), ...workOrders];
+}
+
+async function workOrderScheduleFor(sql: Sql, companyId: string): Promise<ShopScheduleItem[]> {
+  type Row = {
+    wo_id: string;
+    proposal_id: string;
+    number: number;
+    status: string;
+    start_date: string | null;
+    start_time?: string | null;
+    end_date: string | null;
+    end_time?: string | null;
+    assignee_email: string | null;
+    assignee_name: string | null;
+    visit_index: number | null;
+    title: string;
+    accepted_at: string | null;
+    scheduled_note: string | null;
+    address_line: string;
+    city: string;
+    state: string;
+    zip: string;
+    homeowner_name: string;
+  };
+  const base = `select w.id as wo_id, w.proposal_id, w.number, w.status, w.start_date, w.end_date, w.assignee_email,
+      w.visit_index, pr.title, pr.accepted_at, pr.scheduled_note,
+      p.address_line, p.city, p.state, p.zip, p.homeowner_name`;
+  const from = ` from work_orders w
+    join proposals pr on pr.id = w.proposal_id
+    join properties p on p.id = w.property_id
+    where w.company_id = $1 and w.status <> 'cancelled' and w.start_date is not null
+    order by w.start_date, w.number`;
+  let rows: Row[];
+  try {
+    rows = await sql.query<Row>(
+      `${base}, w.start_time, w.end_time,
+        (select sw.name from shop_workers sw where sw.company_id = w.company_id and lower(sw.email) = lower(w.assignee_email) limit 1) as assignee_name
+      ${from}`,
+      [companyId],
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!/start_time/.test(msg)) throw err;
+    rows = await sql.query<Row>(
+      `${base},
+        (select sw.name from shop_workers sw where sw.company_id = w.company_id and lower(sw.email) = lower(w.assignee_email) limit 1) as assignee_name
+      ${from}`,
+      [companyId],
+    );
+  }
+  return rows.map((row) => ({
+    id: row.proposal_id,
+    kind: "work_order" as const,
+    title: row.title,
+    address_line: row.address_line,
+    city: row.city,
+    state: row.state,
+    zip: row.zip,
+    homeowner_name: row.homeowner_name,
+    accepted_at: row.accepted_at ?? "",
+    scheduled_on: String(row.start_date).slice(0, 10),
+    scheduled_note: row.scheduled_note,
+    work_order_id: row.wo_id,
+    work_order_label: `WO-${String(row.number).padStart(4, "0")}`,
+    start_time: row.start_time ? String(row.start_time).slice(0, 5) : null,
+    end_date: row.end_date ? String(row.end_date).slice(0, 10) : null,
+    end_time: row.end_time ? String(row.end_time).slice(0, 5) : null,
+    assignee_email: row.assignee_email,
+    assignee_name: row.assignee_name,
+    work_order_status: row.status,
   }));
 }
 
@@ -7967,7 +8045,7 @@ const sendAssignmentEmail: AssignmentNotifier = async (email) => {
  */
 export const createWorkOrder = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator((input: { proposalId: string; patch?: Pick<WorkOrderPatch, "assigneeEmail" | "startDate" | "endDate"> }) => {
+  .validator((input: { proposalId: string; patch?: Pick<WorkOrderPatch, "assigneeEmail" | "startDate" | "startTime" | "endDate" | "endTime"> }) => {
     // Fail before anything is created.
     if (input.patch?.assigneeEmail) normalizeAssigneeEmail(input.patch.assigneeEmail);
     const { startDate, endDate } = input.patch ?? {};
@@ -8048,6 +8126,19 @@ export const updateWorkOrderStatus = createServerFn({ method: "POST" })
       setWorkOrderStatus(tx, company.id, data.workOrderId, data.status, actor),
     );
     return { ok: true as const, status: wo.status };
+  });
+
+export const updateWorkOrderActualTime = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { workOrderId: string; patch: Pick<WorkOrderPatch, "startDate" | "startTime" | "endDate" | "endTime"> }) => {
+    if (!input?.workOrderId) throw new Error("Work order not found");
+    return input;
+  })
+  .handler(async ({ context, data }) => {
+    const { sql, company, actor } = await shopForWorkOrders(context.userId);
+    // Schedule only. Does not email the worker and does not change status.
+    await updateWorkOrderActualTimes(sql, company.id, data.workOrderId, data.patch ?? {}, actor);
+    return { ok: true as const };
   });
 
 export const updateWorkOrder = createServerFn({ method: "POST" })

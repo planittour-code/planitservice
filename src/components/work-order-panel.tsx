@@ -20,6 +20,7 @@ import {
   reopenWorkOrderFn,
   sendWorkOrderToJobNimbus,
   updateWorkOrder,
+  updateWorkOrderActualTime,
   updateWorkOrderStatus,
 } from "@/lib/housefile/server";
 import {
@@ -370,6 +371,27 @@ function VisitSeriesBar({
 }
 
 /** Shop view: see and update the WO for one sold estimate. */
+/** Start date + time plus one hour, rolling to the next day after 11 PM. */
+/** True when a saved end is not the automatic one-hour span, so later start edits should not overwrite it. */
+function endDiffersFromOneHour(startDate: string, startTime: string, endDate: string, endTime: string): boolean {
+  if (!startDate || !startTime) return Boolean(endDate && startDate && endDate !== startDate);
+  if (!endTime && (!endDate || endDate === startDate)) return false;
+  const plus = plusOneHour(startDate, startTime);
+  return (endDate || startDate) !== plus.date || (endTime || "") !== plus.time;
+}
+
+function plusOneHour(date: string, time: string): { date: string; time: string } {
+  const [h, m] = time.split(":").map(Number) as [number, number];
+  const endMinutes = h * 60 + m + 60;
+  const d = new Date(date + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() + Math.floor(endMinutes / 1440));
+  const mins = endMinutes % 1440;
+  return {
+    date: d.toISOString().slice(0, 10),
+    time: String(Math.floor(mins / 60)).padStart(2, "0") + ":" + String(mins % 60).padStart(2, "0"),
+  };
+}
+
 export function WorkOrderPanel({
   proposalId,
   proposalStatus,
@@ -397,13 +419,20 @@ export function WorkOrderPanel({
 
   const [assignee, setAssignee] = useState("");
   const [startDate, setStartDate] = useState("");
+  const [startTime, setStartTime] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [endTime, setEndTime] = useState("");
+  // End date follows the start date until the shop sets a different end date.
+  const [endEdited, setEndEdited] = useState(false);
   const [notes, setNotes] = useState("");
   const [showPrices, setShowPrices] = useState(true);
   useEffect(() => {
     setAssignee(wo?.assignee_email ?? "");
     setStartDate(wo?.start_date ?? "");
+    setStartTime(wo?.start_time ?? "");
     setEndDate(wo?.end_date ?? "");
+    setEndTime(wo?.end_time ?? "");
+    setEndEdited(endDiffersFromOneHour(wo?.start_date ?? "", wo?.start_time ?? "", wo?.end_date ?? "", wo?.end_time ?? ""));
     setNotes(wo?.notes ?? "");
     setShowPrices(wo ? wo.show_prices !== false : true);
     // Reset the form only when the saved WO changes, not on every keystroke.
@@ -447,7 +476,9 @@ export function WorkOrderPanel({
           patch: {
             assigneeEmail: assignee.trim().toLowerCase() || null,
             startDate: startDate || null,
-            endDate: endDate || null,
+            startTime: startTime || null,
+            endDate: endDate || startDate || null,
+            endTime: endTime || null,
           },
         },
       }),
@@ -458,8 +489,14 @@ export function WorkOrderPanel({
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not open work order"),
   });
   const move = useMutation({
-    mutationFn: (status: WorkOrderStatus) =>
-      updateWorkOrderStatus({ data: { workOrderId: wo!.id, status } }),
+    mutationFn: async (status: WorkOrderStatus) => {
+      // Optional: keep any date/time edits made before marking the job complete.
+      if (status === "complete" && wo && scheduleChanged()) {
+        if (!datesOk) throw new Error("End date can’t be before the start date.");
+        await updateWorkOrderActualTime({ data: { workOrderId: wo.id, patch: schedulePatch() } });
+      }
+      return updateWorkOrderStatus({ data: { workOrderId: wo!.id, status } });
+    },
     onSuccess: (r) => {
       toast.success(`Work order ${workOrderStatusLabel(r.status).toLowerCase()}`);
       refresh();
@@ -474,6 +511,28 @@ export function WorkOrderPanel({
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not reopen work order"),
   });
+  const schedulePatch = () => ({
+    startDate: startDate || null,
+    startTime: startTime || null,
+    endDate: endDate || startDate || null,
+    endTime: endTime || null,
+  });
+  const scheduleChanged = () =>
+    (startDate || "") !== (wo?.start_date ?? "") ||
+    (startTime || "") !== (wo?.start_time ?? "") ||
+    (endDate || startDate || "") !== (wo?.end_date ?? "") ||
+    (endTime || "") !== (wo?.end_time ?? "");
+  const saveActual = useMutation({
+    mutationFn: () =>
+      updateWorkOrderActualTime({
+        data: { workOrderId: wo!.id, patch: schedulePatch() },
+      }),
+    onSuccess: () => {
+      toast.success("Actual time saved");
+      refresh();
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not save the actual time"),
+  });
   const save = useMutation({
     mutationFn: () =>
       updateWorkOrder({
@@ -482,7 +541,9 @@ export function WorkOrderPanel({
           patch: {
             assigneeEmail: assignee.trim().toLowerCase() || null,
             startDate: startDate || null,
-            endDate: endDate || null,
+            startTime: startTime || null,
+            endDate: endDate || startDate || null,
+            endTime: endTime || null,
             notes: notes.trim() || null,
             showPrices,
           },
@@ -526,8 +587,35 @@ export function WorkOrderPanel({
           </div>
           <div className="space-y-1">
             <Label htmlFor="wo-new-start">Start date</Label>
-            <Input id="wo-new-start" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+            <Input id="wo-new-start" type="date" value={startDate} onChange={(e) => {
+              const next = e.target.value;
+              setStartDate(next);
+              if (next && startTime && !endEdited) {
+                const plus = plusOneHour(next, startTime);
+                setEndDate(plus.date);
+                setEndTime(plus.time);
+              } else if (!endEdited || !endDate || (endDate && startDate && endDate < next)) setEndDate(next);
+            }} />
           </div>
+          <div className="space-y-1">
+            <Label htmlFor="wo-new-start-time">Start time</Label>
+            <Input
+              id="wo-new-start-time"
+              type="time"
+              value={startTime}
+              onChange={(e) => {
+                const next = e.target.value;
+                setStartTime(next);
+                if (startDate && next && !endEdited) {
+                  const plus = plusOneHour(startDate, next);
+                  setEndDate(plus.date);
+                  setEndTime(plus.time);
+                }
+              }}
+            />
+          </div>
+        </div>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
             <Label htmlFor="wo-new-end">End date</Label>
             <Input
@@ -535,8 +623,24 @@ export function WorkOrderPanel({
               type="date"
               value={endDate}
               min={startDate || undefined}
-              onChange={(e) => setEndDate(e.target.value)}
+              onChange={(e) => {
+                setEndEdited(true);
+                setEndDate(e.target.value);
+              }}
             />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="wo-new-end-time">End time</Label>
+            <Input
+              id="wo-new-end-time"
+              type="time"
+              value={endTime}
+              onChange={(e) => {
+                setEndEdited(true);
+                setEndTime(e.target.value);
+              }}
+            />
+            <p className="text-xs text-muted-foreground">Filled as 1 hour after the start. Change it to the actual time when the job is done.</p>
           </div>
         </div>
         {!emailOk ? <p className="mt-1 text-xs text-destructive">Enter a valid email address.</p> : null}
@@ -554,6 +658,7 @@ export function WorkOrderPanel({
   }
 
   const closed = wo.status === "complete" || wo.status === "cancelled";
+  const datesLocked = wo.status === "cancelled";
   const reopened = isReopenedWorkOrder(wo);
   const total = bundle!.items.reduce((sum, i) => sum + i.qty * i.unit_price, 0);
 
@@ -599,7 +704,12 @@ export function WorkOrderPanel({
         className="grid gap-3 sm:grid-cols-2"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!emailOk || !datesOk) return;
+          if (!datesOk) return;
+          if (wo.status === "complete") {
+            saveActual.mutate();
+            return;
+          }
+          if (!emailOk) return;
           save.mutate();
         }}
       >
@@ -616,8 +726,34 @@ export function WorkOrderPanel({
             id="wo-start"
             type="date"
             value={startDate}
-            disabled={closed}
-            onChange={(e) => setStartDate(e.target.value)}
+            disabled={datesLocked}
+            onChange={(e) => {
+              const next = e.target.value;
+              setStartDate(next);
+              if (next && startTime && !endEdited) {
+                const plus = plusOneHour(next, startTime);
+                setEndDate(plus.date);
+                setEndTime(plus.time);
+              } else if (!endEdited || !endDate || (endDate && startDate && endDate < next)) setEndDate(next);
+            }}
+          />
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="wo-start-time">Start time</Label>
+          <Input
+            id="wo-start-time"
+            type="time"
+            value={startTime}
+            disabled={datesLocked}
+            onChange={(e) => {
+              const next = e.target.value;
+              setStartTime(next);
+              if (startDate && next && !endEdited) {
+                const plus = plusOneHour(startDate, next);
+                setEndDate(plus.date);
+                setEndTime(plus.time);
+              }
+            }}
           />
         </div>
         <div className="space-y-1">
@@ -627,10 +763,27 @@ export function WorkOrderPanel({
             type="date"
             value={endDate}
             min={startDate || undefined}
-            disabled={closed}
-            onChange={(e) => setEndDate(e.target.value)}
+            disabled={datesLocked}
+            onChange={(e) => {
+              setEndEdited(true);
+              setEndDate(e.target.value);
+            }}
           />
           {!datesOk ? <p className="text-xs text-destructive">End date can’t be before the start date.</p> : null}
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="wo-end-time">End time</Label>
+          <Input
+            id="wo-end-time"
+            type="time"
+            value={endTime}
+            disabled={datesLocked}
+            onChange={(e) => {
+              setEndEdited(true);
+              setEndTime(e.target.value);
+            }}
+          />
+          <p className="text-xs text-muted-foreground">Filled as 1 hour after the start. Change it to the actual time when the job is done.</p>
         </div>
         <div className="space-y-1 sm:col-span-2">
           <Label htmlFor="wo-notes">Internal notes (shop only)</Label>
@@ -655,6 +808,19 @@ export function WorkOrderPanel({
           <div className="sm:col-span-2">
             <Button type="submit" size="sm" disabled={save.isPending || !emailOk || !datesOk}>
               {save.isPending ? "Saving…" : "Save work order"}
+            </Button>
+          </div>
+        ) : null}
+        {wo.status === "complete" ? (
+          <div className="sm:col-span-2 space-y-1">
+            <p className="text-xs text-muted-foreground">Change the dates and times to the actual time on site, then save. This is optional.</p>
+            <Button
+              type="button"
+              size="sm"
+              disabled={saveActual.isPending || !datesOk}
+              onClick={() => saveActual.mutate()}
+            >
+              {saveActual.isPending ? "Saving…" : "Save actual time"}
             </Button>
           </div>
         ) : null}

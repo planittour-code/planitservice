@@ -18,11 +18,23 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { slotTime } from "@/lib/housefile/calendar";
+import { formatStartTime } from "@/lib/housefile/work-orders";
+
+
 import { lastName, shortDate } from "@/lib/housefile/format";
 
 import { cancelShopBooking, scheduleSoldEstimate } from "@/lib/housefile/server";
 import type { ShopScheduleItem } from "@/lib/housefile/types";
 import { cn } from "@/lib/utils";
+
+function workOrderSpan(item: { start_time?: string | null; end_time?: string | null; scheduled_on?: string | null; end_date?: string | null }): string {
+  const start = formatStartTime(item.start_time);
+  const end = formatStartTime(item.end_time);
+  if (!start) return "";
+  if (!end) return start;
+  const nextDay = item.end_date && item.scheduled_on && item.end_date !== item.scheduled_on;
+  return start + "–" + end + (nextDay ? " next day" : "");
+}
 
 export function ShopScheduleBoard({ items }: { items: ShopScheduleItem[] }) {
   const [cursor, setCursor] = useState(() => startOfMonth(new Date()));
@@ -162,14 +174,19 @@ function CalendarPane({
                 {format(day, "d")}
               </span>
               {(byDay.get(iso) ?? [])
-                .filter((item) => item.kind === "booked")
-                .slice(0, 2)
+                .filter((item) => item.kind === "booked" || item.kind === "work_order")
+                .slice(0, 3)
                 .map((item) => (
-                  <span key={item.id} className="max-w-full truncate text-[10px] leading-tight">
-                    {lastName(item.homeowner_name)} {slotTime(item.accepted_at)}
+                  <span
+                    key={item.kind + "-" + (item.work_order_id ?? item.id)}
+                    className="max-w-full truncate text-[10px] leading-tight"
+                  >
+                    {lastName(item.homeowner_name)}{" "}
+                    {item.kind === "booked" ? slotTime(item.accepted_at) : workOrderSpan(item)}
                   </span>
                 ))}
-              {count > 0 && (byDay.get(iso) ?? []).every((item) => item.kind !== "booked") ? (
+              {count > 0 &&
+              (byDay.get(iso) ?? []).every((item) => item.kind !== "booked" && item.kind !== "work_order") ? (
                 <span className={cn("size-1.5 rounded-full", on ? "bg-secondary-foreground" : "bg-primary")} />
               ) : null}
             </button>
@@ -241,9 +258,33 @@ function DayJobs({
       ) : (
         <ul className="mt-3 space-y-4">
           {items.map((item) => (
-            <li key={`${item.kind ?? "sold"}-${item.id}`} className="space-y-2 border-t border-border pt-3 first:border-t-0 first:pt-0">
+            <li key={`${item.kind ?? "sold"}-${item.work_order_id ?? item.id}`} className="space-y-2 border-t border-border pt-3 first:border-t-0 first:pt-0">
               {item.kind === "booked" ? (
                 <BookedVisit item={item} />
+              ) : item.kind === "work_order" ? (
+                <Link
+                  to="/app/proposals/$id"
+                  params={{ id: item.id }}
+                  className="flex min-h-7 flex-col gap-1 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div>
+                    <p className="font-medium">
+                      {workOrderSpan(item) ? workOrderSpan(item) + " · " : ""}
+                      {item.work_order_label} · {item.title}
+                    </p>
+                    <p className="text-sm text-muted-foreground">
+                      {item.homeowner_name} · {item.address_line}
+                      {item.city ? ", " + item.city : ""}
+                      {" · " + shortDate(item.scheduled_on)}
+                    </p>
+                    <p className="text-sm text-muted-foreground">
+                      {item.assignee_email
+                        ? "Worker: " + (item.assignee_name ? item.assignee_name + " (" + item.assignee_email + ")" : item.assignee_email)
+                        : "Worker: unassigned"}
+                    </p>
+                  </div>
+                  <StatusBadge status="accepted" />
+                </Link>
               ) : (
                 <>
                   <Link

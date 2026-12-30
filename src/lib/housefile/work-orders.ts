@@ -26,6 +26,10 @@ export type WorkOrder = {
   number: number;
   assignee_email: string | null;
   start_date: string | null;
+  /** Local wall-clock "HH:MM" (migration 0071). Null/absent = not set. */
+  start_time?: string | null;
+  /** Local wall-clock "HH:MM" (migration 0071). */
+  end_time?: string | null;
   end_date: string | null;
   status: WorkOrderStatus;
   notes: string | null;
@@ -182,6 +186,8 @@ function hydrate(row: WorkOrder): WorkOrder {
     visit_index: row.visit_index == null ? 1 : Number(row.visit_index),
     number: Number(row.number),
     start_date: row.start_date ? String(row.start_date).slice(0, 10) : null,
+    start_time: row.start_time ? String(row.start_time).slice(0, 5) : null,
+    end_time: row.end_time ? String(row.end_time).slice(0, 5) : null,
     end_date: row.end_date ? String(row.end_date).slice(0, 10) : null,
   };
 }
@@ -466,9 +472,51 @@ export async function completeWorkOrderForProposal(
   return setWorkOrderStatus(sql, companyId, wo.id, "complete", actor);
 }
 
+/** "HH:MM" or "HH:MM:SS" -> "HH:MM". Empty -> null. */
+export function normalizeStartTime(value: string | null | undefined): string | null {
+  if (value == null) return null;
+  const s = String(value).trim();
+  if (!s) return null;
+  const m = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(s);
+  if (!m) throw new Error("Enter a start time like 9:00 AM.");
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h > 23 || min > 59) throw new Error("Enter a start time like 9:00 AM.");
+  return `${String(h).padStart(2, "0")}:${m[2]}`;
+}
+
+/** "09:30" -> "9:30 AM". */
+export function formatStartTime(value: string | null | undefined): string {
+  if (!value) return "";
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(value));
+  if (!m) return String(value);
+  const h = Number(m[1]);
+  const suffix = h >= 12 ? "PM" : "AM";
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${m[2]} ${suffix}`;
+}
+
+/** Start date + time plus one hour. Rolls to the next day after 11 PM. */
+export function oneHourAfter(date: string, time: string): { date: string; time: string } {
+  const [h, m] = time.split(":").map(Number) as [number, number];
+  const endMinutes = h * 60 + m + 60;
+  const dayShift = Math.floor(endMinutes / (24 * 60));
+  const mins = endMinutes % (24 * 60);
+  const d = new Date(date + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() + dayShift);
+  return {
+    date: d.toISOString().slice(0, 10),
+    time: String(Math.floor(mins / 60)).padStart(2, "0") + ":" + String(mins % 60).padStart(2, "0"),
+  };
+}
+
 export type WorkOrderPatch = {
   assigneeEmail?: string | null;
   startDate?: string | null;
+  /** Local wall-clock start time "HH:MM" (24-hour). Null clears it. */
+  startTime?: string | null;
+  /** Local wall-clock end time "HH:MM". Null clears it. */
+  endTime?: string | null;
   endDate?: string | null;
   notes?: string | null;
   /** Worker-facing renders include prices + total when true. Never triggers a resend. */
@@ -524,6 +572,8 @@ export function renderWorkOrderAssignmentEmail(input: {
   number: number;
   address: string;
   startDate: string | null;
+  startTime?: string | null;
+  endTime?: string | null;
   endDate: string | null;
   showPrices?: boolean;
   items: { name: string; qty: number; unit: string; description: string | null; unit_price?: number }[];
@@ -543,8 +593,12 @@ export function renderWorkOrderAssignmentEmail(input: {
     `${input.shopName} assigned you work order ${label}.`,
     "",
     `Property: ${input.address}`,
-    `Start: ${longDate(input.startDate)}`,
-    `End: ${longDate(input.endDate)}`,
+    input.startTime
+      ? `Start: ${longDate(input.startDate)} at ${formatStartTime(input.startTime)}`
+      : `Start: ${longDate(input.startDate)}`,
+    input.endTime
+      ? `End: ${longDate(input.endDate)} at ${formatStartTime(input.endTime)}`
+      : `End: ${longDate(input.endDate)}`,
     "",
     "Work:",
     ...(lines.length
@@ -555,7 +609,7 @@ export function renderWorkOrderAssignmentEmail(input: {
     `Questions? Reply to this email to reach ${input.shopName}.`,
   ].join("\n");
   const html = `<p>${escapeHtml(input.shopName)} assigned you work order <strong>${escapeHtml(label)}</strong>.</p>
-<p>Property: ${escapeHtml(input.address)}<br>Start: ${escapeHtml(longDate(input.startDate))}<br>End: ${escapeHtml(longDate(input.endDate))}</p>
+<p>Property: ${escapeHtml(input.address)}<br>Start: ${escapeHtml(longDate(input.startDate))}${input.startTime ? ` at ${escapeHtml(formatStartTime(input.startTime))}` : ""}<br>End: ${escapeHtml(longDate(input.endDate))}${input.endTime ? ` at ${escapeHtml(formatStartTime(input.endTime))}` : ""}</p>
 <p><strong>Work</strong></p>
 <ul>${
     lines.length
@@ -601,6 +655,8 @@ async function buildAssignmentEmail(sql: Sql, wo: WorkOrder, to: string): Promis
     number: wo.number,
     address: prop ? `${prop.address_line}, ${prop.city}, ${prop.state} ${prop.zip}` : "",
     startDate: wo.start_date,
+    startTime: wo.start_time ?? null,
+    endTime: wo.end_time ?? null,
     endDate: wo.end_date,
     showPrices: wo.show_prices !== false,
     items,
@@ -652,7 +708,17 @@ export async function updateWorkOrderFields(
     patch.assigneeEmail !== undefined ? normalizeAssigneeEmail(patch.assigneeEmail) : wo.assignee_email;
   const startDate = patch.startDate !== undefined ? isoDate(patch.startDate) : wo.start_date;
   const endDate = patch.endDate !== undefined ? isoDate(patch.endDate) : wo.end_date;
-  if (startDate && endDate && endDate < startDate) throw new Error("End date is before the start date.");
+  const startTime =
+    patch.startTime !== undefined ? normalizeStartTime(patch.startTime) : (wo.start_time ?? null);
+  let endTime = patch.endTime !== undefined ? normalizeStartTime(patch.endTime) : (wo.end_time ?? null);
+  let endDateOut = endDate;
+  if (startDate && startTime && !endTime && patch.endTime === undefined) {
+    const plus = oneHourAfter(startDate, startTime);
+    endTime = plus.time;
+    if (!endDateOut || endDateOut === startDate) endDateOut = plus.date;
+  }
+  const endDateFinal = endDateOut;
+  if (startDate && endDate && endDateFinal! < startDate) throw new Error("End date is before the start date.");
   const notes = patch.notes !== undefined ? patch.notes?.trim() || null : wo.notes;
   if (notes && notes.length > 4000) throw new Error("Keep notes under 4,000 characters.");
   const showPrices = patch.showPrices !== undefined ? patch.showPrices === true : wo.show_prices !== false;
@@ -666,7 +732,9 @@ export async function updateWorkOrderFields(
     );
   }
   if (startDate !== wo.start_date) changes.push(`start: ${startDate ?? "none"}`);
-  if (endDate !== wo.end_date) changes.push(`end: ${endDate ?? "none"}`);
+  if (endDateFinal !== wo.end_date) changes.push(`end: ${endDateFinal ?? "none"}`);
+  if (startTime !== (wo.start_time ?? null)) changes.push(`start time: ${startTime ? formatStartTime(startTime) : "none"}`);
+  if (endTime !== (wo.end_time ?? null)) changes.push(`end time: ${endTime ? formatStartTime(endTime) : "none"}`);
   if (notes !== wo.notes) changes.push("notes");
   if (showPrices !== (wo.show_prices !== false)) changes.push(showPrices ? "prices shown to worker" : "prices hidden from worker");
   if (changes.length === 0) return wo;
@@ -674,7 +742,8 @@ export async function updateWorkOrderFields(
   const updated = await sql<WorkOrder>`
     update work_orders
     set assignee_email = ${assignee},
-        start_date = ${startDate}::date, end_date = ${endDate}::date,
+        start_date = ${startDate}::date, end_date = ${endDateFinal}::date,
+        start_time = ${startTime}, end_time = ${endTime},
         notes = ${notes}, show_prices = ${showPrices}, updated_at = now()
     where id = ${wo.id} and company_id = ${companyId}
     returning *
@@ -689,6 +758,54 @@ export async function updateWorkOrderFields(
   const saved = hydrate(updated[0]!);
   await notifyAssigneeIfChanged(sql, saved, wo.assignee_email, actor, opts.notify);
   return saved;
+}
+
+/**
+ * Correct the actual date/time of a work order, including after it is
+ * completed on site. Only schedule fields change; no assignment email is sent.
+ * Cancelled work orders stay locked.
+ */
+export async function updateWorkOrderActualTimes(
+  sql: Sql,
+  companyId: string,
+  workOrderId: string,
+  patch: Pick<WorkOrderPatch, "startDate" | "startTime" | "endDate" | "endTime">,
+  actor: string,
+): Promise<WorkOrder> {
+  const wo = await ownedWorkOrder(sql, companyId, workOrderId);
+  if (wo.status === "cancelled") throw new Error("This work order is cancelled.");
+  if (wo.status !== "complete") {
+    return updateWorkOrderFields(sql, companyId, workOrderId, patch, actor);
+  }
+  const startDate = patch.startDate !== undefined ? isoDate(patch.startDate) : wo.start_date;
+  const startTime = patch.startTime !== undefined ? normalizeStartTime(patch.startTime) : (wo.start_time ?? null);
+  const endDate = patch.endDate !== undefined ? isoDate(patch.endDate) : wo.end_date;
+  const endTime = patch.endTime !== undefined ? normalizeStartTime(patch.endTime) : (wo.end_time ?? null);
+  if (startDate && endDate && endDate < startDate) throw new Error("End date is before the start date.");
+  const updated = await sql<WorkOrder>`
+    update work_orders
+    set start_date = ${startDate}::date, end_date = ${endDate}::date,
+        start_time = ${startTime}, end_time = ${endTime}, updated_at = now()
+    where id = ${wo.id} and company_id = ${companyId}
+    returning *
+  `;
+  if (startDate !== wo.start_date && startDate) {
+    await sql`
+      update proposals set scheduled_on = ${startDate}::date
+      where id = ${wo.proposal_id} and company_id = ${companyId}
+    `;
+  }
+  await logEvent(
+    sql,
+    wo,
+    actor,
+    "updated",
+    null,
+    null,
+    "Actual time updated: " + (startDate ?? "none") + (startTime ? " " + formatStartTime(startTime) : "") +
+      " to " + (endDate ?? "none") + (endTime ? " " + formatStartTime(endTime) : ""),
+  );
+  return hydrate(updated[0]!);
 }
 
 /** Legacy schedule path (scheduleSoldEstimate) mirrors into the WO. */

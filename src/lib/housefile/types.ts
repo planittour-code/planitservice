@@ -278,7 +278,16 @@ export type ShopWorkRow = {
 
 export type ShopScheduleItem = {
   id: string;
-  kind?: "sold" | "booked";
+  kind?: "sold" | "booked" | "work_order";
+  /** Work order calendar entry: WO number label, start time "HH:MM", worker. */
+  work_order_id?: string;
+  work_order_label?: string;
+  start_time?: string | null;
+  end_time?: string | null;
+  end_date?: string | null;
+  assignee_email?: string | null;
+  assignee_name?: string | null;
+  work_order_status?: string | null;
   title: string;
   address_line: string;
   city: string;
