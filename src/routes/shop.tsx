@@ -146,7 +146,6 @@ function HomePage() {
               </p>
               <p className="text-sm font-medium">Bring your Material Prices from:</p>
               <ul className="space-y-2 text-sm text-muted-foreground">
-                <li>National Supplier APIs</li>
                 <li>Custom Spreadsheets</li>
                 <li>Manual Entry</li>
               </ul>

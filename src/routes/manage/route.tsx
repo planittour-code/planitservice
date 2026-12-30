@@ -208,7 +208,7 @@ function ManageMarketing() {
                 >
                   email to book
                 </a>{" "}
-                a 15-min walkthrough — no dead button until a calendar or Loom link is live.
+                a 15-min walkthrough.
               </p>
               <p className="mt-2 text-center text-xs opacity-80">
                 Extra houses ${dollars(MANAGE_EXTRA_MONTHLY)}/month or billed yearly.

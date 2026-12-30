@@ -24,7 +24,7 @@ Homeowner:
 - Maintenance Schedule: notes for instructions (HVAC filter size on HVAC items); day, week, or month — unmarked is once a year; alerts on or off; a service-record folder for every month the house is a client.
 - Same shop: the crew that already worked the house stays named on the file.
 - Records: completed work files by month.
-- Request Estimates on Pro asks shops that already service the street.
+- Request Estimates is free for homeowners and asks shops that already service the street.
 
 Contractor:
 
