@@ -48,6 +48,13 @@ import {
 } from "./jobnimbus";
 import { acceptProposalVerbalForShop } from "./verbal-accept";
 import {
+  answerCustomerNote,
+  confirmCustomerNote,
+  loadCustomerNotes,
+  type CustomerNote,
+  type NoteSourceKind,
+} from "./note-followups";
+import {
   addInvoiceNote,
   ensureInvoiceForWorkOrder,
   invoiceSeqLabel,
@@ -1459,6 +1466,7 @@ async function loadProposal(sql: Sql, proposal: Proposal): Promise<ProposalBundl
     salesReps: await salesRepsForProposal(sql, proposal),
     delivery: await loadProposalDelivery(sql, proposal, messages, hydrated),
     workOrderStatus: await workOrderStatusForProposal(sql, proposal.id),
+    customerNotes: await loadCustomerNotes(sql, proposal.id),
   };
 }
 
@@ -7899,7 +7907,7 @@ export const getWorkOrderForProposal = createServerFn({ method: "GET" })
     async ({
       context,
       data: { proposalId, workOrderId },
-    }): Promise<(WorkOrderBundle & JobNimbusPanelInfo & { series: VisitSeries }) | null> => {
+    }): Promise<(WorkOrderBundle & JobNimbusPanelInfo & { series: VisitSeries; customerNotes: CustomerNote[] }) | null> => {
     const { sql, company } = await shopForWorkOrders(context.userId);
     const owned = await sql<{ id: string }>`
       select id from proposals where id = ${proposalId} and company_id = ${company.id} limit 1
@@ -7911,7 +7919,10 @@ export const getWorkOrderForProposal = createServerFn({ method: "GET" })
     // company other than Gutters Plus / Painting Plus.
     const jobNimbus = await jobNimbusPanelInfo(sql, company.id, bundle.workOrder, bundle.items);
     const series = await loadVisitSeries(sql, company.id, proposalId);
-    return { ...bundle, ...jobNimbus, series };
+    // Customer notes (line change requests and customer messages) with the
+    // shop's answers and confirmations, shown on the work order.
+    const customerNotes = await loadCustomerNotes(sql, proposalId);
+    return { ...bundle, ...jobNimbus, series, customerNotes };
   });
 
 /** Series info for a sold proposal, even before its first work order exists. */
@@ -8285,3 +8296,75 @@ export const updatePropertyType = createServerFn({ method: "POST" })
       organizationName: org,
     };
   });
+
+function noteKind(value: unknown): NoteSourceKind {
+  if (value === "line" || value === "message") return value;
+  throw new Error("Unknown note.");
+}
+
+/**
+ * Shop answers one customer note (a line change request or a customer message).
+ * The answer is saved on the note, posted to the notes thread, and emailed to
+ * the customer the same way a shop note is.
+ */
+export const answerProposalNote = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    (input: { proposalId: string; kind: NoteSourceKind; noteId: string; answer: string }) => input,
+  )
+  .handler(async ({ context, data }) => {
+    const { sql, company, actor } = await shopForWorkOrders(context.userId);
+    const kind = noteKind(data.kind);
+    const { message } = await answerCustomerNote(sql, {
+      companyId: company.id,
+      proposalId: data.proposalId,
+      kind,
+      noteId: data.noteId,
+      answer: data.answer,
+      actor,
+      shopName: company.name,
+    });
+    let emailed = false;
+    try {
+      const proposal = (
+        await sql<Proposal>`select * from proposals where id = ${data.proposalId} limit 1`
+      )[0];
+      if (proposal) {
+        const { getSessionUser } = await import("@/lib/auth/verify.server");
+        const session = await getSessionUser();
+        const sent = await notifyEstimateReview(
+          sql,
+          proposal,
+          `${company.name} answered a note on ${proposal.title}: ${message}`,
+          "file",
+          session?.email ? [session.email] : [],
+        );
+        emailed = sent.emailed > 0;
+      }
+    } catch (err) {
+      console.error("[notes] answer notify failed", err);
+    }
+    return { ok: true as const, emailed, notes: await loadCustomerNotes(sql, data.proposalId) };
+  });
+
+/**
+ * Shop confirms one customer note as handled, after it has an answer. A line
+ * change request becomes "Change Request Accepted", which lets the customer's
+ * online Accept go through. Never changes the work order status.
+ */
+export const confirmProposalNote = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((input: { proposalId: string; kind: NoteSourceKind; noteId: string }) => input)
+  .handler(async ({ context, data }) => {
+    const { sql, company, actor } = await shopForWorkOrders(context.userId);
+    await confirmCustomerNote(sql, {
+      companyId: company.id,
+      proposalId: data.proposalId,
+      kind: noteKind(data.kind),
+      noteId: data.noteId,
+      actor,
+    });
+    return { ok: true as const, notes: await loadCustomerNotes(sql, data.proposalId) };
+  });
+
+export type { CustomerNote };

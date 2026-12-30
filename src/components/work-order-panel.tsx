@@ -1,3 +1,4 @@
+import { CustomerNotesPanel } from "@/components/customer-notes";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { InvoicePanel } from "@/components/invoice-panel";
 import { useEffect, useState } from "react";
@@ -18,7 +19,6 @@ import {
   setVisitCount,
   reopenWorkOrderFn,
   sendWorkOrderToJobNimbus,
-  setWorkerEmploymentType,
   updateWorkOrder,
   updateWorkOrderStatus,
 } from "@/lib/housefile/server";
@@ -38,11 +38,6 @@ import {
   type WorkOrderPublicStatus,
   type WorkOrderStatus,
 } from "@/lib/housefile/work-orders";
-import {
-  employmentTypeLabel,
-  WORKER_EMPLOYMENT_TYPES,
-  type WorkerEmploymentType,
-} from "@/lib/housefile/workers";
 
 export function WorkOrderBadge({ status }: { status: WorkOrderStatus }) {
   const variant =
@@ -98,7 +93,6 @@ function WorkerPicker({
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState("");
   const [newEmail, setNewEmail] = useState("");
-  const [newType, setNewType] = useState<"" | WorkerEmploymentType>("");
 
   const current = value.trim().toLowerCase();
   const saved = workers.some((w) => w.email === current);
@@ -108,7 +102,7 @@ function WorkerPicker({
 
   const add = useMutation({
     mutationFn: () =>
-      addWorker({ data: { name: newName, email: newEmail, employmentType: newType || null } }),
+      addWorker({ data: { name: newName, email: newEmail } }),
     onSuccess: (w) => {
       toast.success(`${w.name} saved to your workers`);
       onChange(w.email);
@@ -116,24 +110,11 @@ function WorkerPicker({
       setAdding(false);
       setNewName("");
       setNewEmail("");
-      setNewType("");
       void workersQ.refetch();
     },
     onError: (err) => toast.error(err instanceof Error ? err.message : "Could not save worker"),
   });
   const newEmailOk = newEmail.trim() !== "" && isValidAssigneeEmail(newEmail);
-  const selected = workers.find((w) => w.email === current) ?? null;
-  const setType = useMutation({
-    mutationFn: (employmentType: WorkerEmploymentType | null) =>
-      setWorkerEmploymentType({ data: { workerId: selected!.id, employmentType } }),
-    onSuccess: (w) => {
-      toast.success(
-        w.employment_type ? `${w.name} marked ${employmentTypeLabel(w.employment_type)}` : `${w.name}: type cleared`,
-      );
-      void workersQ.refetch();
-    },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Could not save worker type"),
-  });
 
   return (
     <div className="space-y-2">
@@ -160,7 +141,6 @@ function WorkerPicker({
         {workers.map((w) => (
           <option key={w.id} value={w.email}>
             {w.name} ({w.email})
-            {w.employment_type ? ` · ${employmentTypeLabel(w.employment_type)}` : ""}
           </option>
         ))}
         {unsavedCurrent ? <option value={unsavedCurrent}>{unsavedCurrent} (not saved)</option> : null}
@@ -193,25 +173,6 @@ function WorkerPicker({
       {!ready ? (
         <p className="text-xs text-muted-foreground">Saved workers aren’t available yet. Type the worker’s email.</p>
       ) : null}
-      {!disabled && selected ? (
-        <label className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          {selected.name} is a
-          <select
-            aria-label="Selected worker type"
-            className="h-8 rounded-md border border-input bg-card px-2 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-            value={selected.employment_type ?? ""}
-            disabled={setType.isPending}
-            onChange={(e) => setType.mutate((e.target.value || null) as WorkerEmploymentType | null)}
-          >
-            <option value="">Not set</option>
-            {WORKER_EMPLOYMENT_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {employmentTypeLabel(t)}
-              </option>
-            ))}
-          </select>
-        </label>
-      ) : null}
       {adding && !disabled ? (
         <div className="space-y-2 rounded-lg bg-muted/60 p-3">
           <p className="text-xs font-semibold tracking-wide uppercase">Add worker</p>
@@ -234,19 +195,6 @@ function WorkerPicker({
               onChange={(e) => setNewEmail(e.target.value)}
             />
           </div>
-          <select
-            aria-label="Worker type"
-            className="flex h-9 w-full rounded-md border border-input bg-card px-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 sm:w-56"
-            value={newType}
-            onChange={(e) => setNewType(e.target.value as "" | WorkerEmploymentType)}
-          >
-            <option value="">Type (optional)</option>
-            {WORKER_EMPLOYMENT_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {employmentTypeLabel(t)}
-              </option>
-            ))}
-          </select>
           <div className="flex gap-2">
             <Button
               type="button"
@@ -715,6 +663,13 @@ export function WorkOrderPanel({
       {bundle!.jobNimbusEnabled ? (
         <JobNimbusSection workOrderId={wo.id} info={bundle!} onSynced={refresh} />
       ) : null}
+
+      <CustomerNotesPanel
+        proposalId={wo.proposal_id}
+        notes={bundle!.customerNotes}
+        onChanged={refresh}
+        hint="Notes the customer left on the estimate. Answer and confirm each one as the job progresses. Open notes do not stop this work order."
+      />
 
       <div>
         <h3 className="text-sm font-semibold">Line items (copied from the accepted estimate)</h3>

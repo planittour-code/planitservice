@@ -418,6 +418,8 @@ export type ProposalBundle = {
   salesReps: InvoiceSalesRep[];
   delivery?: ProposalDelivery;
   workOrderStatus?: WorkOrderPublicStatus | null;
+  /** Customer notes with the shop's answers and confirmations. */
+  customerNotes?: import("./note-followups").CustomerNote[];
 };
 
 export type HomeownerHouse = PropertyListRow & {

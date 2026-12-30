@@ -167,7 +167,7 @@ test("verbal accept rejects another shop's estimate, pending, and completed", as
   assert.equal(await count(sql, "select count(*) c from work_orders", []), 0);
 });
 
-test("verbal accept is not blocked by an open change-request note; the note is settled and kept", async () => {
+test("verbal accept is not blocked by an open change-request note; the note stays open and is kept", async () => {
   const sql = await freshDb();
   const shop = await seedShop(sql, "gutters");
   const { proposalId } = await seedProposal(sql, shop, "sent");
@@ -193,12 +193,21 @@ test("verbal accept is not blocked by an open change-request note; the note is s
   assert.equal((await statusOf(sql, proposalId)).status, "accepted");
 
   const line = (await sql`select homeowner_note, review_status, included from proposal_items where id = ${lineId}`)[0];
-  assert.equal(line.review_status, "change_accepted", "open note settled by the phone confirmation");
+  assert.equal(line.review_status, "change_review", "open note stays open after the phone confirmation");
   assert.equal(line.homeowner_note, "I do not have underground drains.", "note text kept");
   assert.equal(Boolean(line.included), false, "line stays not included");
   assert.equal(
     await count(sql, "select count(*) c from proposal_items where proposal_id = $1 and review_status = 'change_review'", [proposalId]),
-    0,
+    1,
+  );
+  // An open change request on an included line also stays open.
+  await sql`update proposal_items set review_status = 'change_review' where id = ${`${proposalId}_a`}`;
+  const second = await seedProposal(sql, shop, "sent");
+  await sql`update proposal_items set review_status = 'change_review' where proposal_id = ${second.proposalId}`;
+  await acceptProposalVerbalForShop(sql, { proposalId: second.proposalId, companyId: shop, actor: "a" }, deps().deps);
+  assert.equal(
+    (await sql`select review_status from proposal_items where id = ${`${second.proposalId}_a`}`)[0].review_status,
+    "change_review",
   );
   // Customer's own note in the thread is kept, plus the verbal audit entry.
   assert.equal(

@@ -1,3 +1,4 @@
+import { CustomerNotesPanel } from "@/components/customer-notes";
 import { useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -1052,6 +1053,12 @@ function ContractorNotesAndSend({
   const canSend = proposal.status !== "pending" && proposal.status !== "completed";
   return (
     <div className="space-y-4">
+      <CustomerNotesPanel
+        proposalId={proposal.id}
+        notes={bundle.customerNotes}
+        onChanged={onChanged}
+        hint="Answer each customer note, then confirm it. Open change requests hold the customer's online Accept until they are confirmed."
+      />
       <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(14rem,20rem)] md:items-start">
         <NoteThread
           messages={messages}
