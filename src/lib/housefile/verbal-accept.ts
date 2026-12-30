@@ -12,6 +12,18 @@
 import type { Sql } from "../db";
 import { ensureWorkOrder } from "./work-orders";
 
+function easternToday(from = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(from);
+  const bag: Record<string, string> = {};
+  for (const part of parts) if (part.type !== "literal") bag[part.type] = part.value;
+  return `${bag.year}-${bag.month}-${bag.day}`;
+}
+
 /**
  * Full proposals row, as loaded by `select *`. writeAcceptedWorkToFiles reads
  * company_id, title, accepted_at, etc., so a partial row (id only) is not enough.
@@ -85,7 +97,7 @@ export async function acceptProposalVerbalForShop(
     // The notes stay open and show on the work order, where the shop answers and
     // confirms each one. (The customer's own online Accept stays blocked by open
     // notes in acceptProposalPublic.)
-    const hold = deps.sundayOfWeek();
+    const hold = easternToday();
     const started = new Date();
     // Guard on status so two quick clicks (or a race with the customer's own
     // Accept click) only accept once.

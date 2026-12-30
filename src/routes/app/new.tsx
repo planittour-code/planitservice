@@ -537,14 +537,15 @@ function NewQuote() {
   }, [book, work?.id, workKits, takeoff.paint_scope]);
   const role = user ? (bookQ.data?.role ?? dash.data?.role ?? "owner") : "owner";
   const estimate = parseEstimateLines(takeoff[ESTIMATE_KEY]);
+  const editorHasLines = estimate.some((line) => line.item.trim());
   const lines = useMemo(
     () => {
-      if (estimateReady(estimate)) return toQuoteLines(estimate, book);
+      if (editorHasLines) return toQuoteLines(estimate, book);
       return work ? applyPriceBook(buildQuote(work.id, takeoff), book, takeoff) : [];
     },
-    [work?.id, takeoff, book],
+    [work?.id, takeoff, book, editorHasLines],
   );
-  const total = estimateReady(estimate) ? estimateTotal(estimate) : quoteTotal(lines);
+  const total = editorHasLines ? estimateTotal(estimate) : quoteTotal(lines);
   const quoteTitle =
     work?.name && takeoff.__kit_name
       ? `${work.name} — ${takeoff.__kit_name}`
@@ -558,7 +559,7 @@ function NewQuote() {
 
   const invoicePreview = useMemo((): InvoiceView | null => {
     if (!isDrainageInvoice(quoteTitle)) return null;
-    const billed = (estimateReady(estimate) ? toQuoteLines(estimate, book) : lines).filter((line) => line.included);
+    const billed = (editorHasLines ? toQuoteLines(estimate, book) : lines).filter((line) => line.included);
     const shop = dash.data?.company;
     return {
       proposal: {
@@ -1210,7 +1211,7 @@ function NewQuote() {
               />
             </div>
           ) : null}
-          {lines.length > 0 && !estimateReady(estimate) && (
+          {lines.length > 0 && !editorHasLines && (
             <QuotePreview lines={lines} total={total} />
           )}
           <p className="text-sm text-muted-foreground">

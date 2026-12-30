@@ -2345,7 +2345,8 @@ export const createProposalFromWizard = createServerFn({ method: "POST" })
         `;
     const book = bookRows.map(hydrateBook);
     const estimate = parseEstimateLines(takeoff[ESTIMATE_KEY]);
-    const priced = estimateReady(estimate)
+    const editorHasLines = estimate.some((line) => line.item.trim());
+    const priced = editorHasLines
       ? toQuoteLines(estimate, book)
       : work
         ? applyPriceBook(buildQuote(work.id, takeoff), book, takeoff)
@@ -3554,7 +3555,7 @@ export const acceptProposalPublic = createServerFn({ method: "POST" })
     }
     const already = rows[0].status === "accepted" || rows[0].status === "completed";
     if (!already) {
-      const hold = sundayOfWeek();
+      const hold = easternToday();
       const started = new Date();
       await sql`
         update proposals
@@ -6859,9 +6860,21 @@ function estimateDateIso(value: string | null | undefined) {
   return value.length >= 10 ? value.slice(0, 10) : todayIso();
 }
 
+function easternToday(from = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(from);
+  const bag: Record<string, string> = {};
+  for (const part of parts) if (part.type !== "literal") bag[part.type] = part.value;
+  return `${bag.year}-${bag.month}-${bag.day}`;
+}
+
 function soldHoldDate(acceptedAt: string | null | undefined, scheduledOn?: string | null) {
   if (scheduledOn && scheduledOn.length >= 10) return scheduledOn.slice(0, 10);
-  return sundayOfWeek(estimateDateIso(acceptedAt));
+  return acceptedAt ? estimateDateIso(acceptedAt) : easternToday();
 }
 
 async function shopScheduleFor(sql: Sql, companyId: string): Promise<ShopScheduleItem[]> {

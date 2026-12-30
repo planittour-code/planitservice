@@ -213,6 +213,61 @@ async function logEvent(
  * click (or a race between two) never makes a second.
  * Returns null when the proposal is not sold yet.
  */
+
+function easternToday(from = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(from);
+  const bag: Record<string, string> = {};
+  for (const part of parts) if (part.type !== "literal") bag[part.type] = part.value;
+  return `${bag.year}-${bag.month}-${bag.day}`;
+}
+
+function isoDay(value: string | null | undefined): string | null {
+  const s = value ? String(value).slice(0, 10) : "";
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+}
+
+/** Sunday that starts the week containing `iso` (the old sold-week hold). */
+function sundayOf(iso: string): string {
+  const d = new Date(`${iso}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - d.getUTCDay());
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * New work orders use the proposal's scheduled date. Older accepts stored the
+ * Sunday of the sold week as scheduled_on; that hold is not a real schedule,
+ * so a new work order uses today (Eastern) instead. Existing work orders are
+ * never rewritten here.
+ */
+function workOrderStartDate(scheduledOn: string | null, acceptedAt: string | null): string {
+  const scheduled = isoDay(scheduledOn);
+  const accepted = isoDay(acceptedAt);
+  if (scheduled && accepted && scheduled === sundayOf(accepted) && scheduled !== accepted) {
+    return easternToday();
+  }
+  return scheduled ?? easternToday();
+}
+
+async function defaultAssigneeEmail(sql: Sql, companyId: string, actor: string): Promise<string | null> {
+  const who = actor.trim().toLowerCase();
+  if (who && who !== "accepted by customer" && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(who)) return who;
+  const rows = await sql<{ email: string | null; user_email: string | null }>`
+    select c.email, u.email as user_email
+    from companies c
+    left join "user" u on u.id = c.user_id
+    where c.id = ${companyId}
+    limit 1
+  `;
+  const email = (rows[0]?.email || rows[0]?.user_email || "").trim().toLowerCase();
+  // Same shape the work_orders assignee check accepts. An invalid shop email stays unassigned.
+  return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ? email : null;
+}
+
 export async function ensureWorkOrder(
   sql: Sql,
   proposalId: string,
@@ -227,10 +282,14 @@ export async function ensureWorkOrder(
       property_id: string;
       status: string;
       scheduled_on: string | null;
-    }>`select id, company_id, property_id, status, scheduled_on from proposals where id = ${proposalId} limit 1`
+      accepted_at: string | null;
+    }>`select id, company_id, property_id, status, scheduled_on, accepted_at from proposals where id = ${proposalId} limit 1`
   )[0];
   if (!proposal) throw new Error("Proposal not found");
   if (proposal.status !== "accepted" && proposal.status !== "completed") return null;
+
+  const startDate = workOrderStartDate(proposal.scheduled_on, proposal.accepted_at);
+  const assignee = await defaultAssigneeEmail(sql, proposal.company_id, actor);
 
   const seq = await sql<{ n: number }>`
     update companies set work_order_seq = work_order_seq + 1
@@ -244,10 +303,10 @@ export async function ensureWorkOrder(
   // ON CONFLICT DO NOTHING (no target) works both before 0069 (unique proposal_id)
   // and after it (unique proposal_id + visit_index). The new row is always visit 1.
   const inserted = await sql<WorkOrder>`
-    insert into work_orders (id, company_id, property_id, proposal_id, number, status, start_date)
+    insert into work_orders (id, company_id, property_id, proposal_id, number, status, start_date, assignee_email)
     values (
       ${id}, ${proposal.company_id}, ${proposal.property_id}, ${proposal.id}, ${number},
-      ${status}, ${proposal.scheduled_on ? String(proposal.scheduled_on).slice(0, 10) : null}::date
+      ${status}, ${startDate}::date, ${assignee}
     )
     on conflict do nothing
     returning *
