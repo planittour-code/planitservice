@@ -92,20 +92,6 @@ export function ShopScheduleBoard({ items }: { items: ShopScheduleItem[] }) {
         </p>
       ) : (
         <>
-          <CalendarPane
-            cursor={cursor}
-            onPrev={() => setCursor((d) => startOfMonth(addMonths(d, -1)))}
-            onNext={() => setCursor((d) => startOfMonth(addMonths(d, 1)))}
-            onToday={() => {
-              const now = startOfMonth(new Date());
-              setCursor(now);
-              setPickedDay(format(new Date(), "yyyy-MM-dd"));
-            }}
-            days={monthDays}
-            byDay={byDay}
-            pickedDay={pickedDay}
-            onPickDay={(iso) => setPickedDay((cur) => (cur === iso ? null : iso))}
-          />
           <DayJobs
             heading={
               pickedDay
