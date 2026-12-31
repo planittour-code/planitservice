@@ -38,10 +38,10 @@ function OpenShop() {
   const { audience, isPending } = useAudience();
   const [confirming, setConfirming] = useState(Boolean(user && search.session_id));
   const [confirmError, setConfirmError] = useState<string | null>(null);
-  const [intent, setIntent] = useState<"in" | "up">(search.intent === "up" ? "up" : "in");
+  const [intent, setIntent] = useState<"in" | "up">(search.intent === "in" ? "in" : "up");
 
   useEffect(() => {
-    setIntent(search.intent === "up" ? "up" : "in");
+    setIntent(search.intent === "in" ? "in" : "up");
   }, [search.intent]);
 
   useEffect(() => {
